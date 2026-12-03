@@ -1,0 +1,487 @@
+'use strict';
+/* ShowCue playback engine: audio (Web Audio), video/slides (output window), OSC, timeline groups, fades, stops. */
+
+const mediaURL = (p) => 'showcue://local/media?p=' + encodeURIComponent(p);
+const dbToGain = (db) => (db === null || db === undefined || db <= -60 ? 0 : Math.pow(10, db / 20));
+const gainToDb = (g) => (g <= 0.001 ? -60 : 20 * Math.log10(g));
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
+const VIDEO_EXT = ['mp4', 'm4v', 'mov', 'webm', 'mkv'];
+const AUDIO_EXT = ['wav', 'wave', 'mp3', 'm4a', 'aac', 'aif', 'aiff', 'flac', 'ogg', 'opus'];
+const extOf = (p) => (String(p || '').split(/[\\/]/).pop().split('.').pop() || '').toLowerCase();
+const kindOfFile = (p) => (IMAGE_EXT.includes(extOf(p)) ? 'image' : VIDEO_EXT.includes(extOf(p)) ? 'video' : AUDIO_EXT.includes(extOf(p)) ? 'audio' : null);
+let _uid = 0;
+const uid = () => 'i' + (++_uid) + '_' + Date.now().toString(36);
+
+class Clock {
+  constructor() { this.t0 = performance.now(); this.pausedAt = null; this.pausedTotal = 0; }
+  now() { const n = this.pausedAt !== null ? this.pausedAt : performance.now(); return (n - this.t0 - this.pausedTotal) / 1000; }
+  pause() { if (this.pausedAt === null) this.pausedAt = performance.now(); }
+  resume() { if (this.pausedAt !== null) { this.pausedTotal += performance.now() - this.pausedAt; this.pausedAt = null; } }
+}
+
+class Instance {
+  constructor(engine, cue, parent) {
+    this.engine = engine; this.cue = cue; this.parent = parent || null;
+    this.id = uid(); this.state = 'prewait'; this.clock = new Clock();
+    this.preWait = parent ? 0 : Math.max(0, Number(cue.preWait) || 0);
+    this.duration = NaN; this.pos = 0; this.paused = false; this.kind = cue.type;
+    this.startedAt = 0;
+  }
+  get label() { return (this.cue.number ? this.cue.number + ' ' : '') + (this.cue.name || ''); }
+  get live() { return this.state !== 'done'; }
+  begin() {
+    this.state = 'running'; this.clock = new Clock(); this.startedAt = performance.now();
+    try { this.start(); } catch (e) { this.engine.log(`Error in ${this.label}: ${e.message}`, 'err'); this.finish(); }
+    this.engine.actionStarted(this);
+  }
+  start() { this.finish(); }
+  tick() {}
+  position() { return this.clock.now(); }
+  pause() { this.paused = true; this.clock.pause(); }
+  resume() { this.paused = false; this.clock.resume(); }
+  stop() { this.finish(); }
+  finish() {
+    if (this.state === 'done') return;
+    this.state = 'done';
+    this.engine.instanceDone(this);
+  }
+}
+
+// ---------------- Audio ----------------
+class AudioInstance extends Instance {
+  start() {
+    const c = this.cue;
+    this.kind = 'audio';
+    this.level = Number.isFinite(Number(c.level)) ? Number(c.level) : 0;
+    this.trimStart = Math.max(0, Number(c.start) || 0);
+    this.trimEnd = Math.max(0, Number(c.end) || 0);
+    this.autoFaded = false;
+    if (c.playlist) {
+      const folder = this.engine.host.resolvePath(c.file);
+      window.api.listAudioInFolder(folder).then((files) => {
+        if (this.state === 'done') return;
+        if (!files.length) { this.engine.log(`${this.label}: no audio files in playlist folder`, 'err'); this.finish(); return; }
+        this.playlist = files; this.plIndex = 0;
+        this.load(files[0], true);
+      });
+      return;
+    }
+    const path = this.engine.host.resolvePath(c.file);
+    if (!c.file) { this.engine.log(`${this.label}: no file chosen`, 'err'); this.finish(); return; }
+    this.load(path, true);
+  }
+  load(path, first) {
+    const eng = this.engine;
+    let el = null;
+    const prep = first && !this.cue.playlist ? eng.takePrepared(this.cue.id, path) : null;
+    if (prep) el = prep;
+    else {
+      el = new Audio();
+      el.crossOrigin = 'anonymous';
+      el.preload = 'auto';
+      el.src = mediaURL(path);
+    }
+    if (!this.gain) {
+      this.gain = eng.ctx.createGain();
+      this.gain.connect(eng.master);
+      const fadeIn = Number(this.cue.fadeIn) || 0;
+      this.gain.gain.value = fadeIn > 0 && first ? 0 : dbToGain(this.level);
+    }
+    if (this.el) this.teardownEl();
+    this.el = el;
+    try { this.src = eng.ctx.createMediaElementSource(el); this.src.connect(this.gain); }
+    catch (e) { eng.log(`${this.label}: audio routing error ${e.message}`, 'err'); }
+    el.loop = !!this.cue.loop && !this.trimEnd && !this.trimStart && !this.cue.playlist;
+    el.onended = () => this.onEnded();
+    el.onerror = () => { eng.log(`${this.label}: can't play ${path.split(/[\\/]/).pop()}`, 'err'); this.finish(); };
+    const go = () => {
+      if (this.state === 'done') return;
+      if (this.trimStart && !this.cue.playlist) { try { el.currentTime = this.trimStart; } catch (e) {} }
+      if (Number.isFinite(el.duration)) this.duration = this.cue.playlist ? el.duration : (this.trimEnd || el.duration) - this.trimStart;
+      if (this.paused) return;
+      el.play().then(() => {
+        if (first && (Number(this.cue.fadeIn) || 0) > 0) this.fadeTo(this.level, Number(this.cue.fadeIn));
+      }).catch((e) => { eng.log(`${this.label}: play failed (${e.message})`, 'err'); this.finish(); });
+    };
+    if (el.readyState >= 1) go(); else el.addEventListener('loadedmetadata', go, { once: true });
+  }
+  onEnded() {
+    if (this.state === 'done') return;
+    if (this.cue.playlist && this.playlist) {
+      this.plIndex++;
+      if (this.plIndex >= this.playlist.length) { if (this.cue.loop) this.plIndex = 0; else { this.finish(); return; } }
+      this.load(this.playlist[this.plIndex], false);
+      return;
+    }
+    if (this.cue.loop) { this.el.currentTime = this.trimStart; this.el.play(); return; }
+    this.finish();
+  }
+  tick() {
+    if (!this.el || this.state !== 'running') return;
+    const el = this.el;
+    if (!this.cue.playlist && this.trimEnd && el.currentTime >= this.trimEnd) {
+      if (this.cue.loop) el.currentTime = this.trimStart; else { this.finish(); return; }
+    }
+    const fo = Number(this.cue.fadeOut) || 0;
+    if (fo > 0 && !this.autoFaded && !this.cue.loop && !this.cue.playlist && Number.isFinite(this.duration)) {
+      const remaining = this.duration - this.position();
+      if (remaining <= fo && remaining > 0) { this.autoFaded = true; this.fadeTo(-60, remaining, false); }
+    }
+  }
+  position() {
+    if (!this.el) return 0;
+    return this.cue.playlist ? this.el.currentTime : Math.max(0, this.el.currentTime - this.trimStart);
+  }
+  hasStarted() { return !!this.el && this.el.currentTime > 0; }
+  currentDb() { return this.gain ? gainToDb(this.gain.gain.value) : this.level; }
+  fadeTo(db, seconds, stopAfter) {
+    if (!this.gain) { if (stopAfter) this.finish(); return; }
+    const ctx = this.engine.ctx;
+    const p = this.gain.gain;
+    const now = ctx.currentTime;
+    const fromG = p.value;
+    const toG = dbToGain(db);
+    if (this.fadeTimer) { clearTimeout(this.fadeTimer); this.fadeTimer = null; }
+    try { if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(now); else p.cancelScheduledValues(now); } catch (e) { p.cancelScheduledValues(now); }
+    if (!seconds || seconds <= 0) {
+      p.setValueAtTime(toG, now);
+    } else {
+      // Fade along a dB curve so it sounds even, ending at true silence for -inf.
+      const n = 64, curve = new Float32Array(n);
+      const a = Math.max(-60, gainToDb(fromG)), b = Math.max(-60, db);
+      for (let i = 0; i < n; i++) {
+        const k = i / (n - 1);
+        curve[i] = dbToGain(a + (b - a) * k);
+      }
+      curve[0] = fromG;
+      curve[n - 1] = toG;
+      try { p.setValueCurveAtTime(curve, now + 0.005, seconds); }
+      catch (e) { p.setValueAtTime(fromG, now); p.linearRampToValueAtTime(toG, now + seconds); }
+    }
+    if (stopAfter) this.fadeTimer = setTimeout(() => this.finish(), (seconds || 0) * 1000 + 30);
+  }
+  pause() { super.pause(); if (this.el) this.el.pause(); }
+  resume() { super.resume(); if (this.el && this.state === 'running') this.el.play().catch(() => {}); }
+  stop(fade) { if (fade > 0 && this.state === 'running') this.fadeTo(-60, fade, true); else this.finish(); }
+  teardownEl() {
+    try { this.el.onended = null; this.el.onerror = null; this.el.pause(); } catch (e) {}
+    try { if (this.src) this.src.disconnect(); } catch (e) {}
+    try { this.el.removeAttribute('src'); this.el.load(); } catch (e) {}
+    this.src = null;
+  }
+  finish() {
+    if (this.state === 'done') return;
+    if (this.fadeTimer) clearTimeout(this.fadeTimer);
+    if (this.el) this.teardownEl();
+    if (this.gain) { try { this.gain.disconnect(); } catch (e) {} }
+    super.finish();
+  }
+}
+
+// ---------------- Video / image (rendered in the output window) ----------------
+class VideoInstance extends Instance {
+  start() {
+    const c = this.cue;
+    if (!c.file) { this.engine.log(`${this.label}: no file chosen`, 'err'); this.finish(); return; }
+    const path = this.engine.host.resolvePath(c.file);
+    this.kind = kindOfFile(path) === 'image' ? 'image' : 'video';
+    this.engine.videos.set(this.id, this);
+    this.engine.host.ensureOutput().then(() => {
+      if (this.state === 'done') return;
+      window.api.outputCmd({
+        op: 'play', id: this.id, kind: this.kind, src: mediaURL(path),
+        volume: dbToGain(Math.min(0, Number(c.level) || 0)), opacity: 1,
+        fadeIn: Number(c.fadeIn) || 0, loop: !!c.loop, start: Number(c.start) || 0, end: Number(c.end) || 0,
+        fit: c.fit || 'contain', holdLastFrame: !!c.holdLastFrame
+      });
+    });
+    if (this.kind === 'image') this.duration = Number(c.imageDuration) > 0 ? Number(c.imageDuration) : NaN;
+  }
+  onEvent(ev) {
+    if (ev.type === 'started') { if (this.kind === 'video') this.duration = ev.duration; }
+    else if (ev.type === 'time') this.pos = ev.t;
+    else if (ev.type === 'error') { this.engine.log(`${this.label}: ${ev.message}`, 'err'); this.finish(true); }
+    else if (ev.type === 'ended') this.finish(true);
+  }
+  tick() {
+    if (this.kind === 'image' && Number.isFinite(this.duration) && !this.stopping && this.clock.now() >= this.duration) this.stop(Number(this.cue.fadeOut) || 0);
+  }
+  position() { return this.kind === 'image' ? this.clock.now() : this.pos; }
+  pause() { super.pause(); window.api.outputCmd({ op: 'pause', id: this.id }); }
+  resume() { super.resume(); window.api.outputCmd({ op: 'resume', id: this.id }); }
+  fadeTo(db, seconds, stopAfter, opacity) {
+    const cmd = { op: 'fade', id: this.id, duration: seconds, stopAfter: !!stopAfter };
+    if (db !== undefined && db !== null) cmd.volume = dbToGain(Math.min(0, db));
+    if (opacity !== undefined && opacity !== null) cmd.opacity = opacity;
+    else if (stopAfter) cmd.opacity = 0;
+    window.api.outputCmd(cmd);
+    if (stopAfter) this.armStopTimeout(seconds);
+  }
+  stop(fade) {
+    if (this.stopping) { if (!(fade > 0)) { window.api.outputCmd({ op: 'stop', id: this.id, fade: 0 }); this.finish(true); } return; }
+    this.stopping = true;
+    window.api.outputCmd({ op: 'stop', id: this.id, fade: fade || 0 });
+    if (!(fade > 0)) this.finish(true); else this.armStopTimeout(fade);
+  }
+  armStopTimeout(sec) { clearTimeout(this.stopTO); this.stopTO = setTimeout(() => this.finish(true), (sec || 0) * 1000 + 1500); }
+  finish(fromOutput) {
+    if (this.state === 'done') return;
+    clearTimeout(this.stopTO);
+    if (!fromOutput) window.api.outputCmd({ op: 'stop', id: this.id, fade: 0 });
+    this.engine.videos.delete(this.id);
+    super.finish();
+  }
+}
+
+// ---------------- OSC ----------------
+class OscInstance extends Instance {
+  start() {
+    const c = this.cue;
+    const dest = this.engine.host.destination(c.destination);
+    const host = dest ? dest.host : c.host;
+    const port = dest ? dest.port : c.port;
+    const label = this.label;
+    if (!c.address) { this.engine.log(`${label}: no OSC address`, 'err'); this.finish(); return; }
+    if (!host || !port) { this.engine.log(`${label}: no OSC destination`, 'err'); this.finish(); return; }
+    const t0 = performance.now();
+    window.api.oscSend({ host, port: Number(port), address: c.address, args: c.args || '' }).then((r) => {
+      if (r && r.blocked) this.engine.log(`OSC (backup, not sent) ${c.address} ${c.args || ''}`, 'osc');
+      else if (r && r.ok) this.engine.log(`OSC → ${dest ? dest.name : host + ':' + port}  ${c.address} ${c.args || ''}  [${label}]`, 'osc');
+      else this.engine.log(`OSC FAILED ${c.address} → ${host}:${port}: ${r && r.error}`, 'err');
+    });
+    this.finish();
+  }
+}
+
+// ---------------- Timeline group ----------------
+class GroupInstance extends Instance {
+  start() {
+    this.kind = 'group';
+    this.children = (this.cue.children || []).filter((ch) => !ch.disabled);
+    this.fired = new Set();
+    this.childInst = [];
+    this.master = null;
+    this.masterEnd = null;
+    this.timeline = new Clock();
+    // fire the master audio first so the lighting follows the audio clock
+    const masterCue = this.children.find((ch) => ch.type === 'audio' && !ch.playlist && !ch.atAudioEnd && !(Number(ch.preWait) > 0));
+    if (masterCue) { this.master = this.fireChild(masterCue); }
+    this.tick();
+  }
+  fireChild(ch) {
+    this.fired.add(ch.id);
+    const inst = this.engine.spawn(ch, this);
+    this.childInst.push(inst);
+    inst.begin();
+    return inst;
+  }
+  timelineTime() {
+    const m = this.master;
+    if (m) {
+      if (m.state !== 'done') {
+        if (m.hasStarted()) return m.position();
+        // Wait for the song to actually start before counting, but if it never starts,
+        // fall back to the wall clock after 2 s so the lighting still runs.
+        const w = this.timeline.now();
+        return w > 2 ? w : 0;
+      }
+      if (this.masterEnd === null) this.masterEnd = { at: this.timeline.now(), t: Number.isFinite(m.duration) ? m.duration : m.position() };
+      return this.masterEnd.t + (this.timeline.now() - this.masterEnd.at);
+    }
+    return this.timeline.now();
+  }
+  masterEnded() { return this.master && this.master.state === 'done'; }
+  tick() {
+    if (this.state !== 'running' || this.paused) return;
+    const t = this.timelineTime();
+    if (!this.master) this.duration = NaN; else this.duration = this.master.duration;
+    for (const ch of this.children) {
+      if (this.fired.has(ch.id)) continue;
+      if (ch.atAudioEnd) {
+        const off = Number(ch.endOffset) || 0;
+        if (!this.master) { if (t >= (Number(ch.preWait) || 0)) this.fireChild(ch); continue; }
+        const d = this.master.duration;
+        if (this.masterEnded() || (Number.isFinite(d) && t >= d - off - 0.02)) this.fireChild(ch);
+      } else if (t >= (Number(ch.preWait) || 0)) this.fireChild(ch);
+    }
+    if (this.fired.size >= this.children.length && this.childInst.every((i) => i.state === 'done')) this.finish();
+  }
+  position() { return this.master ? this.master.position() : this.timeline.now(); }
+  pause() { super.pause(); this.timeline.pause(); this.childInst.forEach((i) => i.live && i.pause()); }
+  resume() { super.resume(); this.timeline.resume(); this.childInst.forEach((i) => i.live && i.resume()); }
+  stop(fade) { this.fired = new Set(this.children.map((c) => c.id)); this.childInst.forEach((i) => i.live && i.stop(fade)); if (!(fade > 0)) this.finish(); }
+  finish() {
+    if (this.state === 'done') return;
+    if (this.childInst) this.childInst.forEach((i) => i.live && i.stop(0));
+    super.finish();
+  }
+}
+
+// ---------------- Fade / Stop / Memo ----------------
+class FadeInstance extends Instance {
+  start() {
+    const c = this.cue;
+    const targets = this.engine.instancesFor(c.target);
+    const dur = Math.max(0, Number(c.duration) || 0);
+    this.duration = dur;
+    if (!targets.length) this.engine.log(`${this.label}: nothing playing for cue ${c.target || '?'}`, '');
+    const level = c.level === '' || c.level === null || c.level === undefined || !Number.isFinite(Number(c.level)) ? -60 : Number(c.level);
+    const opacity = c.opacity === '' || c.opacity === undefined || c.opacity === null || !Number.isFinite(Number(c.opacity)) ? undefined : Number(c.opacity);
+    for (const t of targets) {
+      const fadeAudio = (inst) => {
+        if (inst instanceof AudioInstance) inst.fadeTo(level, dur, !!c.stopWhenDone);
+        else if (inst instanceof VideoInstance) inst.fadeTo(level, dur, !!c.stopWhenDone, opacity);
+        else if (inst instanceof GroupInstance) inst.childInst.filter((i) => i.live).forEach(fadeAudio);
+      };
+      fadeAudio(t);
+    }
+    if (!(dur > 0)) this.finish();
+  }
+  tick() { if (this.state === 'running' && this.clock.now() >= this.duration) this.finish(); }
+}
+class StopInstance extends Instance {
+  start() {
+    const c = this.cue;
+    const fade = Math.max(0, Number(c.fade) || 0);
+    if (!c.target) this.engine.stopAll(fade, this);
+    else {
+      const t = this.engine.instancesFor(c.target);
+      if (!t.length) this.engine.log(`${this.label}: nothing playing for cue ${c.target}`, '');
+      t.forEach((i) => i.stop(fade));
+    }
+    this.finish();
+  }
+}
+
+// ---------------- Engine ----------------
+class Engine {
+  constructor(host) {
+    this.host = host; // { getCues, resolvePath, destination, ensureOutput, log, changed }
+    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.master = this.ctx.createGain();
+    this.master.connect(this.ctx.destination);
+    this.instances = [];
+    this.videos = new Map();
+    this.prepared = new Map();
+    this.paused = false;
+    this.lastPanic = 0;
+    setInterval(() => this.tick(), 8);
+    window.api.onOutputEvent((ev) => { const v = this.videos.get(ev.id); if (v) v.onEvent(ev); });
+  }
+  log(msg, cls) { this.host.log(msg, cls); }
+  async setSink(deviceId) {
+    try {
+      if (this.ctx.setSinkId) await this.ctx.setSinkId(!deviceId || deviceId === 'default' ? '' : deviceId);
+      return true;
+    } catch (e) { this.log('Could not switch audio device: ' + e.message, 'err'); return false; }
+  }
+  spawn(cue, parent) {
+    const T = { audio: AudioInstance, video: VideoInstance, osc: OscInstance, group: GroupInstance, fade: FadeInstance, stop: StopInstance }[cue.type] || Instance;
+    const inst = new T(this, cue, parent);
+    this.instances.push(inst);
+    return inst;
+  }
+  fire(cue) {
+    if (!cue || cue.disabled) return null;
+    if (this.ctx.state !== 'running') this.ctx.resume();
+    const inst = this.spawn(cue, null);
+    if (inst.preWait <= 0) inst.begin();
+    this.host.changed();
+    return inst;
+  }
+  actionStarted(inst) {
+    if (!inst.parent && inst.cue.continueMode === 'auto-continue') this.fireNext(inst.cue);
+    this.host.changed();
+  }
+  instanceDone(inst) {
+    if (!inst.parent && inst.cue.continueMode === 'auto-follow' && !inst.cancelled) this.fireNext(inst.cue);
+    this.host.changed();
+  }
+  fireNext(cue) {
+    const cues = this.host.getCues();
+    const i = cues.findIndex((c) => c.id === cue.id);
+    for (let j = i + 1; j < cues.length; j++) { if (!cues[j].disabled) { this.fire(cues[j]); return; } }
+  }
+  instancesFor(target) {
+    if (!target) return [];
+    const t = String(target).trim().toLowerCase();
+    return this.instances.filter((i) => i.live && String(i.cue.number || '').trim().toLowerCase() === t);
+  }
+  tick() {
+    let removed = false;
+    for (const inst of this.instances) {
+      if (inst.state === 'prewait') { if (!inst.paused && inst.clock.now() >= inst.preWait) inst.begin(); }
+      else if (inst.state === 'running' && !inst.paused) inst.tick();
+    }
+    if (this.instances.some((i) => i.state === 'done')) { this.instances = this.instances.filter((i) => i.state !== 'done'); removed = true; }
+    if (removed) this.host.changed();
+  }
+  stopAll(fade, except) {
+    for (const inst of [...this.instances]) {
+      if (inst === except || inst.parent) continue;
+      inst.cancelled = true;
+      if (inst.state === 'prewait') inst.finish(); else inst.stop(fade);
+    }
+    if (!(fade > 0)) window.api.outputCmd({ op: 'stopAll', fade: 0 });
+    this.paused = false;
+    this.host.changed();
+  }
+  panic(fade) {
+    const now = performance.now();
+    const hard = now - this.lastPanic < (fade * 1000 + 300);
+    this.lastPanic = now;
+    this.stopAll(hard ? 0 : fade);
+    this.log(hard ? 'PANIC – hard stop' : `PANIC – fading out over ${fade}s`, 'err');
+  }
+  togglePause() {
+    this.paused = !this.paused;
+    for (const inst of this.instances) { if (inst.parent) continue; this.paused ? inst.pause() : inst.resume(); }
+    this.host.changed();
+    return this.paused;
+  }
+  stopCue(cueId, fade) { this.instances.filter((i) => i.cue.id === cueId && i.live).forEach((i) => { i.cancelled = true; i.stop(fade); }); }
+  isRunning(cueId) { return this.instances.some((i) => i.live && i.cue.id === cueId); }
+
+  // Preload audio files for the cues around the playhead so GO is instant.
+  prepare(cues) {
+    const want = new Map();
+    const add = (c) => {
+      if (!c || c.disabled) return;
+      if (c.type === 'audio' && c.file && !c.playlist) want.set(c.id, this.host.resolvePath(c.file));
+      if (c.type === 'group') (c.children || []).forEach(add);
+    };
+    cues.forEach(add);
+    for (const [id, p] of this.prepared) {
+      if (want.get(id) !== p.path) { try { p.el.removeAttribute('src'); p.el.load(); } catch (e) {} this.prepared.delete(id); }
+    }
+    for (const [id, path] of want) {
+      if (this.prepared.has(id)) continue;
+      const el = new Audio();
+      el.crossOrigin = 'anonymous'; el.preload = 'auto'; el.src = mediaURL(path);
+      el.load();
+      this.prepared.set(id, { el, path });
+    }
+  }
+  takePrepared(id, path) {
+    const p = this.prepared.get(id);
+    if (p && p.path === path) { this.prepared.delete(id); return p.el; }
+    return null;
+  }
+}
+
+// Probe a media file's duration (seconds) for display.
+function probeDuration(path) {
+  return new Promise((resolve) => {
+    const k = kindOfFile(path);
+    if (k === 'image' || !k) { resolve(null); return; }
+    const el = document.createElement(k === 'video' ? 'video' : 'audio');
+    el.preload = 'metadata';
+    const done = (v) => { el.removeAttribute('src'); try { el.load(); } catch (e) {} resolve(v); };
+    el.onloadedmetadata = () => done(Number.isFinite(el.duration) ? el.duration : null);
+    el.onerror = () => done(null);
+    setTimeout(() => done(null), 8000);
+    el.src = mediaURL(path);
+  });
+}
+
+window.ShowEngine = { Engine, probeDuration, kindOfFile, dbToGain, gainToDb, mediaURL, AUDIO_EXT, VIDEO_EXT, IMAGE_EXT };

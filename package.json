@@ -1,0 +1,34 @@
+{
+  "name": "showcue",
+  "productName": "ShowCue",
+  "version": "1.0.0",
+  "description": "Simple cue player for audio, video, slides and OSC (lighting) cues.",
+  "main": "src/main.js",
+  "author": "Shakes Co.",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac --arm64 --x64",
+    "dist:win": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "nz.co.shakes.showcue",
+    "productName": "ShowCue",
+    "files": ["src/**/*", "package.json"],
+    "afterSign": "scripts/adhoc-sign.js",
+    "fileAssociations": [
+      { "ext": "showcue", "name": "ShowCue Show", "role": "Editor" }
+    ],
+    "mac": {
+      "category": "public.app-category.music",
+      "target": ["dmg"]
+    },
+    "win": {
+      "target": ["nsis", "portable"]
+    }
+  }
+}

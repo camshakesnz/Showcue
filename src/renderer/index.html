@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ShowCue</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="mode-edit">
+  <header id="topbar">
+    <div class="brand">Show<span>Cue</span></div>
+    <div id="showTitle" class="show-title">Untitled</div>
+    <div class="pills">
+      <span id="pillBackup" class="pill warn hidden" title="Backup mode: this machine sends no OSC">BACKUP · NO OSC</span>
+      <span id="pillAudio" class="pill" title="Audio output">Audio: default</span>
+      <span id="pillVideo" class="pill" title="Video output">Video: closed</span>
+      <span id="pillOscIn" class="pill" title="OSC input for Companion">OSC in: –</span>
+      <span id="pillMissing" class="pill bad hidden" title="Media files that can't be found">0 missing</span>
+    </div>
+    <div id="clock" class="clock">00:00:00</div>
+    <button id="btnMode" class="ghost" title="Edit / Show mode (Cmd/Ctrl+E)">Edit mode</button>
+    <button id="btnSettings" class="ghost" title="Settings & outputs (Cmd/Ctrl+,)">Settings</button>
+  </header>
+
+  <section id="gobar">
+    <button id="btnGo" class="go" title="GO (Space)">GO</button>
+    <div class="standby">
+      <div class="standby-label">STANDBY</div>
+      <div id="standbyName" class="standby-name">–</div>
+      <div id="standbyNotes" class="standby-notes"></div>
+    </div>
+    <div class="nowplaying">
+      <div class="standby-label">RUNNING</div>
+      <div id="nowName" class="now-name">–</div>
+      <div id="nowTime" class="now-time">–:––</div>
+    </div>
+    <div class="transport">
+      <button id="btnPause" title="Pause / resume everything (P)">Pause all</button>
+      <button id="btnStop" title="Stop everything now (Cmd/Ctrl+.)">Stop all</button>
+      <button id="btnPanic" class="danger" title="Fade everything out (Esc). Press twice to stop immediately.">PANIC</button>
+    </div>
+  </section>
+
+  <section id="toolbar" class="edit-only">
+    <span class="tb-label">Add:</span>
+    <button data-add="audio">Audio</button>
+    <button data-add="video">Video / Slide</button>
+    <button data-add="osc">OSC (Lighting)</button>
+    <button data-add="group">Timeline Group</button>
+    <button data-add="fade">Fade</button>
+    <button data-add="stop">Stop</button>
+    <button data-add="memo">Memo</button>
+    <span class="tb-sep"></span>
+    <button id="btnUp" title="Move up (Alt+Up)">▲</button>
+    <button id="btnDown" title="Move down (Alt+Down)">▼</button>
+    <button id="btnDup" title="Duplicate (Cmd/Ctrl+D)">Duplicate</button>
+    <button id="btnDel" class="danger-text" title="Delete (Cmd/Ctrl+Backspace)">Delete</button>
+    <span class="tb-sep"></span>
+    <button id="btnRelink" title="Find missing media in a folder">Find missing media…</button>
+    <span class="tb-hint">Tip: drag audio, video or image files onto the cue list.</span>
+  </section>
+
+  <main id="main">
+    <div id="listWrap">
+      <table id="cueTable">
+        <thead><tr><th class="c-ph"></th><th class="c-num">Q</th><th class="c-type">Type</th><th class="c-name">Name</th><th class="c-target">Target</th><th class="c-pre">Pre-wait</th><th class="c-dur">Duration</th><th class="c-cont">Next</th></tr></thead>
+        <tbody id="cueBody"></tbody>
+      </table>
+      <div id="dropHint" class="drop-hint hidden">Drop files to add cues</div>
+    </div>
+    <aside id="inspector" class="edit-only"></aside>
+  </main>
+
+  <section id="active">
+    <div class="active-head"><span>Active cues</span><span id="logToggle" class="link">Log ▾</span></div>
+    <div id="activeList"></div>
+    <div id="log" class="hidden"></div>
+  </section>
+
+  <div id="modal" class="modal hidden"><div class="modal-box"><div id="modalBody"></div></div></div>
+
+  <script src="engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

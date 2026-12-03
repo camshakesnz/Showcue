@@ -1,0 +1,348 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, protocol, screen, Menu, powerSaveBlocker, session, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const dgram = require('dgram');
+const { Readable } = require('stream');
+const osc = require('./osc');
+
+const SCHEME = 'showcue';
+if (process.env.SHOWCUE_USERDATA) app.setPath('userData', process.env.SHOWCUE_USERDATA);
+protocol.registerSchemesAsPrivileged([
+  { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }
+]);
+
+let mainWin = null;
+let outWin = null;
+let isDirty = false;
+let pendingOpenPath = null;
+let oscIn = null;
+let oscInStatus = { port: null, ok: false, error: null };
+const oscOut = dgram.createSocket('udp4');
+oscOut.on('error', () => {});
+try { oscOut.bind(() => { try { oscOut.setBroadcast(true); } catch (e) {} }); } catch (e) {}
+
+// ---------- settings (per machine, not in the show file) ----------
+const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
+const defaultSettings = {
+  audioDeviceId: 'default',
+  audioDeviceLabel: 'System default',
+  videoDisplayId: null,
+  oscInPort: 53000,
+  oscInEnabled: true,
+  backupMode: false,
+  lastShowPath: null,
+  recent: []
+};
+function loadSettings() {
+  try { return { ...defaultSettings, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) }; }
+  catch (e) { return { ...defaultSettings }; }
+}
+let settings = null;
+function saveSettings() {
+  try { fs.mkdirSync(path.dirname(settingsPath()), { recursive: true }); fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2)); } catch (e) {}
+}
+
+// ---------- media protocol (with byte ranges so seeking works) ----------
+const MIME = {
+  '.wav': 'audio/wav', '.wave': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
+  '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json'
+};
+const mimeFor = (p) => MIME[path.extname(p).toLowerCase()] || 'application/octet-stream';
+
+function serveFile(filePath, request) {
+  let stat;
+  try { stat = fs.statSync(filePath); } catch (e) { return new Response('Not found', { status: 404 }); }
+  if (!stat.isFile()) return new Response('Not found', { status: 404 });
+  const headers = { 'Content-Type': mimeFor(filePath), 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' };
+  const range = request.headers.get('range');
+  const m = range && /bytes=(\d*)-(\d*)/.exec(range);
+  if (m && (m[1] || m[2])) {
+    let start, end;
+    if (m[1] === '') { start = Math.max(0, stat.size - parseInt(m[2], 10)); end = stat.size - 1; }
+    else { start = parseInt(m[1], 10); end = m[2] ? Math.min(parseInt(m[2], 10), stat.size - 1) : stat.size - 1; }
+    if (start >= stat.size || start > end) {
+      return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${stat.size}` } });
+    }
+    headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+    headers['Content-Length'] = String(end - start + 1);
+    return new Response(Readable.toWeb(fs.createReadStream(filePath, { start, end })), { status: 206, headers });
+  }
+  headers['Content-Length'] = String(stat.size);
+  return new Response(Readable.toWeb(fs.createReadStream(filePath)), { status: 200, headers });
+}
+
+function registerProtocol() {
+  const uiRoot = path.join(__dirname, 'renderer');
+  protocol.handle(SCHEME, (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === '/media') {
+      const p = url.searchParams.get('p');
+      return serveFile(p, request);
+    }
+    if (url.pathname.startsWith('/ui/')) {
+      const rel = decodeURIComponent(url.pathname.slice(4));
+      const full = path.normalize(path.join(uiRoot, rel));
+      if (!full.startsWith(uiRoot)) return new Response('Forbidden', { status: 403 });
+      return serveFile(full, request);
+    }
+    return new Response('Not found', { status: 404 });
+  });
+}
+
+// ---------- OSC in (Companion etc.) ----------
+function startOscIn() {
+  if (oscIn) { try { oscIn.close(); } catch (e) {} oscIn = null; }
+  oscInStatus = { port: settings.oscInPort, ok: false, error: null };
+  if (!settings.oscInEnabled) { oscInStatus.error = 'disabled'; sendStatus(); return; }
+  const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  sock.on('message', (msg, rinfo) => {
+    try {
+      for (const m of osc.decode(msg)) {
+        if (mainWin) mainWin.webContents.send('osc:in', { address: m.address, args: m.args, from: rinfo.address });
+      }
+    } catch (e) {}
+  });
+  sock.on('error', (err) => { oscInStatus.ok = false; oscInStatus.error = err.code || String(err); sendStatus(); });
+  sock.on('listening', () => { oscInStatus.ok = true; oscInStatus.error = null; sendStatus(); });
+  try { sock.bind(settings.oscInPort); } catch (e) { oscInStatus.error = String(e); }
+  oscIn = sock;
+}
+function sendStatus() {
+  if (mainWin) mainWin.webContents.send('status:oscIn', oscInStatus);
+}
+
+function localIPs() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push({ name, address: a.address });
+  }
+  return out;
+}
+
+// ---------- windows ----------
+function createMainWindow() {
+  mainWin = new BrowserWindow({
+    width: 1500, height: 920, minWidth: 1100, minHeight: 680,
+    backgroundColor: '#14161a', title: 'ShowCue',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' }
+  });
+  mainWin.loadURL(`${SCHEME}://local/ui/index.html`);
+  if (process.env.SHOWCUE_SNAPSHOT) {
+    // test hook: SHOWCUE_SNAPSHOT=dir  SHOWCUE_SNAPSHOT_JS=<js to run first>
+    setTimeout(async () => {
+      try {
+        if (process.env.SHOWCUE_SNAPSHOT_JS) await mainWin.webContents.executeJavaScript(process.env.SHOWCUE_SNAPSHOT_JS);
+        await new Promise((r) => setTimeout(r, 2500));
+        fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'main.png'), (await mainWin.webContents.capturePage()).toPNG());
+        if (outWin) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'output.png'), (await outWin.webContents.capturePage()).toPNG());
+      } catch (e) { console.log('snapshot failed', e); }
+      app.exit(0);
+    }, 5000);
+  }
+  if (process.env.SHOWCUE_DEBUG) {
+    mainWin.webContents.on('console-message', (e, level, message, line, source) => console.log(`[renderer:${level}] ${message} (${source}:${line})`));
+  }
+  mainWin.on('close', (e) => {
+    if (isDirty) {
+      const r = dialog.showMessageBoxSync(mainWin, { type: 'warning', buttons: ['Save', "Don't Save", 'Cancel'], defaultId: 0, cancelId: 2, message: 'Save changes to this show before closing?' });
+      if (r === 2) { e.preventDefault(); return; }
+      if (r === 0) { e.preventDefault(); mainWin.webContents.send('menu', 'save-then-quit'); return; }
+    }
+  });
+  mainWin.on('closed', () => { mainWin = null; if (outWin) outWin.close(); });
+}
+
+function findDisplay(id) {
+  const all = screen.getAllDisplays();
+  return all.find((d) => String(d.id) === String(id)) || null;
+}
+
+function openOutput(displayId) {
+  const d = findDisplay(displayId) || screen.getAllDisplays().find((x) => x.id !== screen.getPrimaryDisplay().id) || screen.getPrimaryDisplay();
+  const isPrimary = d.id === screen.getPrimaryDisplay().id;
+  if (outWin) { outWin.close(); outWin = null; }
+  outWin = new BrowserWindow({
+    x: d.bounds.x, y: d.bounds.y, width: isPrimary ? 960 : d.bounds.width, height: isPrimary ? 540 : d.bounds.height,
+    frame: isPrimary, backgroundColor: '#000000', title: 'ShowCue Output', show: false,
+    fullscreen: !isPrimary, autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' }
+  });
+  outWin.setMenuBarVisibility(false);
+  outWin.loadURL(`${SCHEME}://local/ui/output.html`);
+  outWin.once('ready-to-show', () => { outWin.showInactive(); if (!isPrimary) outWin.setFullScreen(true); if (mainWin) mainWin.focus(); });
+  outWin.on('closed', () => { outWin = null; if (mainWin) mainWin.webContents.send('output:closed'); });
+  return { id: d.id, label: d.label || `${d.bounds.width}×${d.bounds.height}`, primary: isPrimary };
+}
+
+// ---------- menu ----------
+function buildMenu() {
+  const send = (cmd) => () => mainWin && mainWin.webContents.send('menu', cmd);
+  const isMac = process.platform === 'darwin';
+  const template = [
+    ...(isMac ? [{ role: 'appMenu' }] : []),
+    { label: 'File', submenu: [
+      { label: 'New Show', accelerator: 'CmdOrCtrl+N', click: send('new') },
+      { label: 'Open Show…', accelerator: 'CmdOrCtrl+O', click: send('open') },
+      { type: 'separator' },
+      { label: 'Save', accelerator: 'CmdOrCtrl+S', click: send('save') },
+      { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: send('save-as') },
+      { type: 'separator' },
+      { label: 'Find Missing Media in Folder…', click: send('relink') },
+      ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit' }])
+    ] },
+    { label: 'Edit', submenu: [
+      { role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+      { type: 'separator' },
+      { label: 'Duplicate Cue', accelerator: 'CmdOrCtrl+D', click: send('duplicate') },
+      { label: 'Edit / Show Mode', accelerator: 'CmdOrCtrl+E', click: send('toggle-mode') }
+    ] },
+    { label: 'Show', submenu: [
+      { label: 'Settings & Outputs…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
+      { label: 'Open Video Output', accelerator: 'CmdOrCtrl+Shift+O', click: send('open-output') },
+      { type: 'separator' },
+      { label: 'Companion / OSC Commands…', click: send('help-osc') }
+    ] },
+    { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] }
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---------- IPC ----------
+const SHOW_FILTERS = [{ name: 'ShowCue Show', extensions: ['showcue', 'json'] }];
+const MEDIA_EXT = ['wav', 'wave', 'mp3', 'm4a', 'aac', 'aif', 'aiff', 'flac', 'ogg', 'mp4', 'm4v', 'mov', 'webm', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
+
+function readShow(p) {
+  const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+  settings.lastShowPath = p;
+  settings.recent = [p, ...settings.recent.filter((x) => x !== p)].slice(0, 8);
+  saveSettings();
+  app.addRecentDocument && app.addRecentDocument(p);
+  return { path: p, data };
+}
+
+function registerIpc() {
+  ipcMain.handle('settings:get', () => settings);
+  ipcMain.handle('settings:set', (e, patch) => {
+    const before = { ...settings };
+    settings = { ...settings, ...patch };
+    saveSettings();
+    if (before.oscInPort !== settings.oscInPort || before.oscInEnabled !== settings.oscInEnabled) startOscIn();
+    return settings;
+  });
+  ipcMain.handle('app:info', () => ({ platform: process.platform, version: app.getVersion(), ips: localIPs(), oscIn: oscInStatus, hostname: os.hostname() }));
+  ipcMain.on('app:dirty', (e, v) => { isDirty = !!v; if (mainWin) mainWin.setDocumentEdited && mainWin.setDocumentEdited(isDirty); });
+  ipcMain.on('app:title', (e, t) => { if (mainWin) mainWin.setTitle(t); });
+  ipcMain.on('app:quit-after-save', () => { isDirty = false; if (mainWin) mainWin.close(); });
+
+  ipcMain.handle('show:open', async () => {
+    const r = await dialog.showOpenDialog(mainWin, { properties: ['openFile'], filters: SHOW_FILTERS });
+    if (r.canceled || !r.filePaths.length) return null;
+    return readShow(r.filePaths[0]);
+  });
+  ipcMain.handle('show:openPath', (e, p) => { try { return readShow(p); } catch (err) { return { error: String(err.message || err) }; } });
+  ipcMain.handle('show:pending', () => { const p = pendingOpenPath; pendingOpenPath = null; return p; });
+  ipcMain.handle('show:save', async (e, { filePath, data, saveAs }) => {
+    let p = filePath;
+    if (!p || saveAs) {
+      const r = await dialog.showSaveDialog(mainWin, { defaultPath: p || 'Untitled.showcue', filters: SHOW_FILTERS });
+      if (r.canceled || !r.filePath) return null;
+      p = r.filePath;
+    }
+    // keep a rolling backup of the previous version
+    try { if (fs.existsSync(p)) fs.copyFileSync(p, p + '.bak'); } catch (err) {}
+    fs.writeFileSync(p, JSON.stringify(data, null, 2));
+    settings.lastShowPath = p;
+    settings.recent = [p, ...settings.recent.filter((x) => x !== p)].slice(0, 8);
+    saveSettings();
+    return { path: p };
+  });
+
+  ipcMain.handle('dialog:media', async (e, { multi }) => {
+    const r = await dialog.showOpenDialog(mainWin, { properties: multi ? ['openFile', 'multiSelections'] : ['openFile'], filters: [{ name: 'Media', extensions: MEDIA_EXT }, { name: 'All files', extensions: ['*'] }] });
+    return r.canceled ? [] : r.filePaths;
+  });
+  ipcMain.handle('dialog:folder', async () => {
+    const r = await dialog.showOpenDialog(mainWin, { properties: ['openDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle('fs:exists', (e, paths) => paths.map((p) => { try { return !!p && fs.statSync(p).isFile(); } catch (err) { return false; } }));
+  ipcMain.handle('media:scan', (e, folder) => {
+    const out = [];
+    const walk = (dir, depth) => {
+      if (depth > 8 || out.length > 20000) return;
+      let ents = [];
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) { return; }
+      for (const ent of ents) {
+        if (ent.name.startsWith('.')) continue;
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) walk(full, depth + 1);
+        else if (MEDIA_EXT.includes(path.extname(ent.name).slice(1).toLowerCase())) out.push(full);
+      }
+    };
+    walk(folder, 0);
+    return out;
+  });
+  ipcMain.handle('media:list-folder', (e, folder) => {
+    try {
+      return fs.readdirSync(folder).filter((n) => !n.startsWith('.') && ['wav', 'wave', 'mp3', 'm4a', 'aac', 'aif', 'aiff', 'flac', 'ogg'].includes(path.extname(n).slice(1).toLowerCase()))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((n) => path.join(folder, n));
+    } catch (err) { return []; }
+  });
+  ipcMain.on('shell:show', (e, p) => { if (p) shell.showItemInFolder(p); });
+
+  ipcMain.handle('osc:send', (e, { host, port, address, args }) => {
+    if (settings.backupMode) return { ok: false, blocked: true };
+    return new Promise((resolve) => {
+      let buf;
+      try { buf = osc.encode(address, typeof args === 'string' ? osc.parseArgs(args) : (args || [])); }
+      catch (err) { resolve({ ok: false, error: String(err.message || err) }); return; }
+      oscOut.send(buf, Number(port), host, (err) => resolve(err ? { ok: false, error: err.code || String(err) } : { ok: true, bytes: buf.length }));
+    });
+  });
+  ipcMain.handle('osc:parse', (e, text) => osc.parseArgs(text));
+
+  ipcMain.handle('displays:list', () => {
+    const prim = screen.getPrimaryDisplay().id;
+    return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: `${d.label || 'Display ' + (i + 1)} – ${d.bounds.width}×${d.bounds.height}${d.id === prim ? ' (main screen)' : ''}`, primary: d.id === prim }));
+  });
+  ipcMain.handle('output:open', (e, displayId) => openOutput(displayId));
+  ipcMain.handle('output:close', () => { if (outWin) outWin.close(); return true; });
+  ipcMain.handle('output:isOpen', () => !!outWin);
+  ipcMain.on('output:cmd', (e, cmd) => { if (outWin) outWin.webContents.send('output:cmd', cmd); });
+  ipcMain.on('output:event', (e, ev) => { if (mainWin) mainWin.webContents.send('output:event', ev); });
+}
+
+// ---------- app lifecycle ----------
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) { app.quit(); }
+else {
+  app.on('second-instance', (e, argv) => {
+    const f = argv.find((a) => a.endsWith('.showcue'));
+    if (f && mainWin) mainWin.webContents.send('open-path', f);
+    if (mainWin) { if (mainWin.isMinimized()) mainWin.restore(); mainWin.focus(); }
+  });
+  app.on('open-file', (e, p) => { e.preventDefault(); if (mainWin) mainWin.webContents.send('open-path', p); else pendingOpenPath = p; });
+  const argFile = process.argv.find((a) => a.endsWith('.showcue'));
+  if (argFile) pendingOpenPath = argFile;
+
+  app.whenReady().then(() => {
+    settings = loadSettings();
+    // Allow device labels for audio output selection without prompting for the mic.
+    session.defaultSession.setPermissionCheckHandler((wc, permission) => ['media', 'speaker-selection', 'audioOutputDevices'].includes(permission) || permission === 'fullscreen');
+    session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(['media', 'speaker-selection', 'fullscreen'].includes(permission)));
+    registerProtocol();
+    registerIpc();
+    buildMenu();
+    createMainWindow();
+    startOscIn();
+    powerSaveBlocker.start('prevent-display-sleep');
+    screen.on('display-added', () => mainWin && mainWin.webContents.send('displays:changed'));
+    screen.on('display-removed', () => mainWin && mainWin.webContents.send('displays:changed'));
+  });
+  app.on('window-all-closed', () => app.quit());
+}

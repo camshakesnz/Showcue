@@ -1,0 +1,26 @@
+name: Build ShowCue
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install
+      - run: npm run dist:mac
+        if: runner.os == 'macOS'
+      - run: npm run dist:win
+        if: runner.os == 'Windows'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShowCue-${{ runner.os }}
+          path: |
+            dist/*.dmg
+            dist/*.exe
