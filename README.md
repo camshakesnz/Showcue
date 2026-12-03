@@ -58,6 +58,26 @@ How each item is laid out:
 
 The RUNNING box counts down the current song.
 
+## Timeline (waveform editor)
+
+Select a song, a video or a timeline group, and the timeline under the cue list shows its waveform. Each cue inside the group appears as a marker at the time it fires. The Timeline button in the top bar shows or hides it.
+
+| Do this | To |
+|---|---|
+| Drag a marker | Move the cue. It snaps to 0.1 s; hold Alt for 0.01 s |
+| Click a marker | Select that cue and edit its message in the inspector |
+| Double-click, **M** or **+ Cue here** | Add a lighting cue at that point. It's numbered as a point cue between its neighbours (e.g. `501.604.5`) |
+| `,` / `.` | Nudge the selected cue 0.1 s earlier or later. Shift = 1 s, Alt = 0.01 s |
+| Click the waveform, then **▶ Play from cursor** (or Enter) | Rehearse from that point. With **Chase lighting** on, the last lighting cue before that point fires first, so the stage matches the song |
+| Click the ruler while it's playing | Jump to that point |
+| **T** while it's playing | Move the selected cue to the playhead, for timing cues by ear |
+| Drag the orange handles | Trim the start or end of the song |
+| Cmd/Ctrl + scroll, or − / + / Fit | Zoom |
+
+The playhead runs along the waveform, and each marker flashes as it fires. In Show mode the timeline follows whichever song is running, and markers can't be dragged. A plain song can be given lighting cues with **Add cues to this song…**, which turns it into a timeline group.
+
+**Undo and redo** (Cmd+Z / Cmd+Shift+Z) work for every edit, including timeline drags.
+
 ## Companion (Generic OSC module, UDP to this Mac on port 53000)
 
 | Address | Does |

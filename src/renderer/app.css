@@ -127,6 +127,25 @@ table.simple { width: 100%; border-collapse: collapse; font-size: 12px; }
 table.simple td, table.simple th { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 code { font: 12px ui-monospace, Menlo, Consolas, monospace; color: #fde68a; }
 
+/* Timeline */
+#timeline { background: #0f1114; border-top: 1px solid var(--line); display: flex; flex-direction: column; height: 268px; flex: 0 0 auto; }
+.tl-head { display: flex; align-items: center; gap: 10px; padding: 5px 14px; }
+.tl-label { font-size: 11px; letter-spacing: .08em; color: var(--dim); }
+.tl-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.tl-time { font: 600 14px ui-monospace, Menlo, Consolas, monospace; color: var(--dim); }
+.tl-time.live { color: #fca5a5; }
+.tl-controls { display: flex; align-items: center; gap: 5px; }
+.tl-controls button { padding: 3px 8px; font-size: 12px; }
+.tl-check { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+#tlCanvasWrap { flex: 1; position: relative; min-height: 0; margin: 0 14px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+#tlCanvas { position: absolute; left: 0; top: 0; outline: none; }
+#tlScroll { margin: 5px 14px 0; width: auto; height: 8px; -webkit-appearance: none; appearance: none; background: #1d2026; border-radius: 4px; padding: 0; border: none; }
+#tlScroll::-webkit-slider-thumb { -webkit-appearance: none; width: 60px; height: 8px; border-radius: 4px; background: #4a5160; cursor: pointer; }
+#tlScroll:disabled::-webkit-slider-thumb { background: transparent; }
+.tl-hint { font-size: 11px; color: var(--dim); padding: 3px 14px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#btnTimeline.on { border-color: var(--accent); color: var(--accent); }
+#active { max-height: 170px; }
+
 /* Show mode: hide editing, bigger list */
 body.mode-show .edit-only { display: none !important; }
 body.mode-show #cueTable td { padding: 9px 8px; font-size: 15px; }

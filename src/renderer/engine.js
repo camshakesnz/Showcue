@@ -94,13 +94,15 @@ class AudioInstance extends Instance {
     el.loop = !!this.cue.loop && !this.trimEnd && !this.trimStart && !this.cue.playlist;
     el.onended = () => this.onEnded();
     el.onerror = () => { eng.log(`${this.label}: can't play ${path.split(/[\\/]/).pop()}`, 'err'); this.finish(); };
+    const offset = first ? Math.max(0, Number(this.startOffset) || 0) : 0;
+    if (offset > 0 && this.gain) this.gain.gain.value = dbToGain(this.level); // no fade-in when starting part-way
     const go = () => {
       if (this.state === 'done') return;
-      if (this.trimStart && !this.cue.playlist) { try { el.currentTime = this.trimStart; } catch (e) {} }
+      if ((this.trimStart || offset) && !this.cue.playlist) { try { el.currentTime = this.trimStart + offset; } catch (e) {} }
       if (Number.isFinite(el.duration)) this.duration = this.cue.playlist ? el.duration : (this.trimEnd || el.duration) - this.trimStart;
       if (this.paused) return;
       el.play().then(() => {
-        if (first && (Number(this.cue.fadeIn) || 0) > 0) this.fadeTo(this.level, Number(this.cue.fadeIn));
+        if (first && !offset && (Number(this.cue.fadeIn) || 0) > 0) this.fadeTo(this.level, Number(this.cue.fadeIn));
       }).catch((e) => { eng.log(`${this.label}: play failed (${e.message})`, 'err'); this.finish(); });
     };
     if (el.readyState >= 1) go(); else el.addEventListener('loadedmetadata', go, { once: true });
@@ -133,6 +135,12 @@ class AudioInstance extends Instance {
     return this.cue.playlist ? this.el.currentTime : Math.max(0, this.el.currentTime - this.trimStart);
   }
   hasStarted() { return !!this.el && this.el.currentTime > 0; }
+  seek(t) {
+    if (!this.el || this.cue.playlist) return;
+    this.autoFaded = false;
+    try { this.el.currentTime = this.trimStart + Math.max(0, t); } catch (e) {}
+    if (this.gain && !this.fadeTimer) { const p = this.gain.gain; const now = this.engine.ctx.currentTime; p.cancelScheduledValues(now); p.setValueAtTime(dbToGain(this.level), now); }
+  }
   currentDb() { return this.gain ? gainToDb(this.gain.gain.value) : this.level; }
   fadeTo(db, seconds, stopAfter) {
     if (!this.gain) { if (stopAfter) this.finish(); return; }
@@ -191,22 +199,36 @@ class VideoInstance extends Instance {
       window.api.outputCmd({
         op: 'play', id: this.id, kind: this.kind, src: mediaURL(path),
         volume: dbToGain(Math.min(0, Number(c.level) || 0)), opacity: 1,
-        fadeIn: Number(c.fadeIn) || 0, loop: !!c.loop, start: Number(c.start) || 0, end: Number(c.end) || 0,
+        fadeIn: Number(this.startOffset) > 0 ? 0 : Number(c.fadeIn) || 0, loop: !!c.loop, start: Number(c.start) || 0, end: Number(c.end) || 0,
+        offset: Math.max(0, Number(this.startOffset) || 0),
         fit: c.fit || 'contain', holdLastFrame: !!c.holdLastFrame
       });
     });
     if (this.kind === 'image') this.duration = Number(c.imageDuration) > 0 ? Number(c.imageDuration) : NaN;
+    else this.pos = Math.max(0, Number(this.startOffset) || 0);
   }
   onEvent(ev) {
-    if (ev.type === 'started') { if (this.kind === 'video') this.duration = ev.duration; }
-    else if (ev.type === 'time') this.pos = ev.t;
+    if (ev.type === 'started') { this.started = true; this.lastTimeAt = performance.now(); if (this.kind === 'video') this.duration = ev.duration; }
+    else if (ev.type === 'time') { this.pos = ev.t; this.lastTimeAt = performance.now(); this.outPaused = !!ev.paused; }
     else if (ev.type === 'error') { this.engine.log(`${this.label}: ${ev.message}`, 'err'); this.finish(true); }
     else if (ev.type === 'ended') this.finish(true);
   }
   tick() {
     if (this.kind === 'image' && Number.isFinite(this.duration) && !this.stopping && this.clock.now() >= this.duration) this.stop(Number(this.cue.fadeOut) || 0);
   }
-  position() { return this.kind === 'image' ? this.clock.now() : this.pos; }
+  hasStarted() { return !!this.started; }
+  position() {
+    if (this.kind === 'image') return this.clock.now();
+    // interpolate between the output window's time reports for smooth, accurate sync
+    if (!this.started || this.paused || this.outPaused || !this.lastTimeAt) return this.pos;
+    const t = this.pos + (performance.now() - this.lastTimeAt) / 1000;
+    return Number.isFinite(this.duration) ? Math.min(t, this.duration) : t;
+  }
+  seek(t) {
+    if (this.kind !== 'video') return;
+    this.pos = Math.max(0, t); this.lastTimeAt = performance.now();
+    window.api.outputCmd({ op: 'seek', id: this.id, t: this.pos });
+  }
   pause() { super.pause(); window.api.outputCmd({ op: 'pause', id: this.id }); }
   resume() { super.resume(); window.api.outputCmd({ op: 'resume', id: this.id }); }
   fadeTo(db, seconds, stopAfter, opacity) {
@@ -259,36 +281,67 @@ class GroupInstance extends Instance {
     this.kind = 'group';
     this.children = (this.cue.children || []).filter((ch) => !ch.disabled);
     this.fired = new Set();
+    this.firedAt = new Map();
     this.childInst = [];
     this.master = null;
     this.masterEnd = null;
     this.timeline = new Clock();
-    // fire the master audio first so the lighting follows the audio clock
-    const masterCue = this.children.find((ch) => ch.type === 'audio' && !ch.playlist && !ch.atAudioEnd && !(Number(ch.preWait) > 0));
-    if (masterCue) { this.master = this.fireChild(masterCue); }
+    this.tOffset = 0;
+    const T = Math.max(0, Number(this.startAt) || 0);
+    // fire the master audio/video first so the lighting follows the media clock
+    const masterCue = findMasterCue(this.cue, this.engine.host.resolvePath);
+    if (masterCue && !masterCue.disabled) this.master = this.fireChild(masterCue, T);
+    if (T > 0) { this.tOffset = T; this.skipTo(T, this.chase !== false); }
     this.tick();
   }
-  fireChild(ch) {
+  fireChild(ch, offset) {
     this.fired.add(ch.id);
+    this.firedAt.set(ch.id, performance.now());
     const inst = this.engine.spawn(ch, this);
+    if (offset) inst.startOffset = offset;
     this.childInst.push(inst);
     inst.begin();
     return inst;
+  }
+  // Mark cues before time T as done (seeking forward) or not done (seeking back).
+  // With chase, the last lighting cue before T fires now so the stage matches the song.
+  skipTo(T, chase) {
+    let last = null;
+    for (const ch of this.children) {
+      if (ch === (this.master && this.master.cue) || ch.atAudioEnd) continue;
+      const t = Number(ch.preWait) || 0;
+      if (t < T - 0.001) {
+        if (!this.fired.has(ch.id)) { this.fired.add(ch.id); if (ch.type === 'osc' && (!last || t >= (Number(last.preWait) || 0))) last = ch; }
+      } else { this.fired.delete(ch.id); this.firedAt.delete(ch.id); }
+    }
+    if (chase && last) { this.fired.delete(last.id); this.fireChild(last); }
+  }
+  seek(T, chase = true) {
+    if (this.state !== 'running') return;
+    T = Math.max(0, T);
+    if (this.master && this.master.live) this.master.seek(T);
+    else if (!this.master) this.tOffset = T - this.timeline.now();
+    else return; // song already ended
+    // allow end-of-song cues to fire again if we jumped back before the end
+    for (const ch of this.children) if (ch.atAudioEnd) { this.fired.delete(ch.id); this.firedAt.delete(ch.id); }
+    this.masterEnd = null;
+    this.skipTo(T, chase);
+    this.engine.host.changed();
   }
   timelineTime() {
     const m = this.master;
     if (m) {
       if (m.state !== 'done') {
         if (m.hasStarted()) return m.position();
-        // Wait for the song to actually start before counting, but if it never starts,
+        // Wait for the media to actually start before counting, but if it never starts,
         // fall back to the wall clock after 2 s so the lighting still runs.
         const w = this.timeline.now();
-        return w > 2 ? w : 0;
+        return w > 2 ? w + this.tOffset : 0;
       }
       if (this.masterEnd === null) this.masterEnd = { at: this.timeline.now(), t: Number.isFinite(m.duration) ? m.duration : m.position() };
       return this.masterEnd.t + (this.timeline.now() - this.masterEnd.at);
     }
-    return this.timeline.now();
+    return this.timeline.now() + this.tOffset;
   }
   masterEnded() { return this.master && this.master.state === 'done'; }
   tick() {
@@ -306,7 +359,7 @@ class GroupInstance extends Instance {
     }
     if (this.fired.size >= this.children.length && this.childInst.every((i) => i.state === 'done')) this.finish();
   }
-  position() { return this.master ? this.master.position() : this.timeline.now(); }
+  position() { return this.timelineTime(); }
   pause() { super.pause(); this.timeline.pause(); this.childInst.forEach((i) => i.live && i.pause()); }
   resume() { super.resume(); this.timeline.resume(); this.childInst.forEach((i) => i.live && i.resume()); }
   stop(fade) { this.fired = new Set(this.children.map((c) => c.id)); this.childInst.forEach((i) => i.live && i.stop(fade)); if (!(fade > 0)) this.finish(); }
@@ -315,6 +368,13 @@ class GroupInstance extends Instance {
     if (this.childInst) this.childInst.forEach((i) => i.live && i.stop(0));
     super.finish();
   }
+}
+
+// The cue a group's timeline follows: the first audio (or video) inside it that starts at 0.
+function findMasterCue(groupCue, resolve) {
+  return (groupCue.children || []).find((ch) => !ch.disabled && !ch.atAudioEnd && !(Number(ch.preWait) > 0) && (
+    (ch.type === 'audio' && !ch.playlist && ch.file) ||
+    (ch.type === 'video' && ch.file && kindOfFile(resolve ? resolve(ch.file) : ch.file) === 'video'))) || null;
 }
 
 // ---------------- Fade / Stop / Memo ----------------
@@ -390,11 +450,11 @@ class Engine {
     return inst;
   }
   actionStarted(inst) {
-    if (!inst.parent && inst.cue.continueMode === 'auto-continue') this.fireNext(inst.cue);
+    if (!inst.parent && !inst.noFollow && inst.cue.continueMode === 'auto-continue') this.fireNext(inst.cue);
     this.host.changed();
   }
   instanceDone(inst) {
-    if (!inst.parent && inst.cue.continueMode === 'auto-follow' && !inst.cancelled) this.fireNext(inst.cue);
+    if (!inst.parent && !inst.noFollow && inst.cue.continueMode === 'auto-follow' && !inst.cancelled) this.fireNext(inst.cue);
     this.host.changed();
   }
   fireNext(cue) {
@@ -439,6 +499,17 @@ class Engine {
     this.host.changed();
     return this.paused;
   }
+  // Start a cue part-way through (rehearsal / timeline editing).
+  playFrom(cue, T, chase = true) {
+    if (!cue) return null;
+    if (this.ctx.state !== 'running') this.ctx.resume();
+    const inst = this.spawn(cue, null);
+    inst.preWait = 0; inst.startAt = T; inst.startOffset = T; inst.chase = chase; inst.noFollow = true;
+    inst.begin();
+    this.host.changed();
+    return inst;
+  }
+  liveInstance(cueId) { for (let i = this.instances.length - 1; i >= 0; i--) { const x = this.instances[i]; if (x.live && x.cue.id === cueId && !x.parent) return x; } return null; }
   stopCue(cueId, fade) { this.instances.filter((i) => i.cue.id === cueId && i.live).forEach((i) => { i.cancelled = true; i.stop(fade); }); }
   isRunning(cueId) { return this.instances.some((i) => i.live && i.cue.id === cueId); }
 
@@ -484,4 +555,4 @@ function probeDuration(path) {
   });
 }
 
-window.ShowEngine = { Engine, probeDuration, kindOfFile, dbToGain, gainToDb, mediaURL, AUDIO_EXT, VIDEO_EXT, IMAGE_EXT };
+window.ShowEngine = { Engine, findMasterCue, probeDuration, kindOfFile, dbToGain, gainToDb, mediaURL, AUDIO_EXT, VIDEO_EXT, IMAGE_EXT };

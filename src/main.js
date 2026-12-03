@@ -196,7 +196,7 @@ function buildMenu() {
       ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit' }])
     ] },
     { label: 'Edit', submenu: [
-      { role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+      { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: send('undo') }, { label: 'Redo', accelerator: process.platform === 'darwin' ? 'Shift+Cmd+Z' : 'Ctrl+Y', click: send('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
       { type: 'separator' },
       { label: 'Duplicate Cue', accelerator: 'CmdOrCtrl+D', click: send('duplicate') },
       { label: 'Edit / Show Mode', accelerator: 'CmdOrCtrl+E', click: send('toggle-mode') }

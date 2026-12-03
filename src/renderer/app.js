@@ -106,6 +106,7 @@ async function loadShow(data, path) {
   state.durations.clear();
   state.collapsed = new Set(show.cues.filter((c) => c.type === 'group').map((c) => c.id));
   window.api.setDirty(false);
+  resetHistory();
   renderAll();
   refreshMedia();
   log(`Opened ${path ? baseName(path) : 'new show'}`);
@@ -115,6 +116,38 @@ function markDirty() {
   if (!state.dirty) { state.dirty = true; window.api.setDirty(true); }
   updateTitle();
   scheduleMediaRefresh();
+  scheduleSnapshot();
+  if (window.Timeline) Timeline.requestDraw();
+}
+
+// ---------------- undo / redo (whole-show snapshots) ----------------
+const undoHist = { list: [], index: -1, timer: null };
+function snapshotNow() {
+  clearTimeout(undoHist.timer); undoHist.timer = null;
+  const json = JSON.stringify(state.show);
+  if (undoHist.list[undoHist.index] === json) return;
+  undoHist.list = undoHist.list.slice(0, undoHist.index + 1);
+  undoHist.list.push(json);
+  if (undoHist.list.length > 150) undoHist.list.shift();
+  undoHist.index = undoHist.list.length - 1;
+}
+function scheduleSnapshot() { clearTimeout(undoHist.timer); undoHist.timer = setTimeout(snapshotNow, 450); }
+function resetHistory() { undoHist.list = [JSON.stringify(state.show)]; undoHist.index = 0; }
+function restoreSnapshot(i) {
+  undoHist.index = i;
+  state.show = JSON.parse(undoHist.list[i]);
+  if (state.selectedId && !findCue(state.selectedId)) state.selectedId = state.show.cues[0] ? state.show.cues[0].id : null;
+  state.playhead = Math.min(state.playhead, state.show.cues.length);
+  if (!state.dirty) { state.dirty = true; window.api.setDirty(true); }
+  updateTitle(); renderAll(); scheduleMediaRefresh();
+}
+function undo() {
+  if (undoHist.timer) snapshotNow();
+  if (undoHist.index > 0) { restoreSnapshot(undoHist.index - 1); log('Undo'); } else log('Nothing to undo');
+}
+function redo() {
+  if (undoHist.timer) snapshotNow();
+  if (undoHist.index < undoHist.list.length - 1) { restoreSnapshot(undoHist.index + 1); log('Redo'); }
 }
 function updateTitle() {
   const name = state.showPath ? baseName(state.showPath) : 'Untitled';
@@ -148,7 +181,7 @@ const engine = new Engine({
   destination: (id) => { const d = state.show.settings.oscDestinations || []; return d.find((x) => x.id === id) || d[0] || null; },
   ensureOutput,
   log: (m, cls) => log(m, cls),
-  changed: () => scheduleRowState()
+  changed: () => { scheduleRowState(); if (window.Timeline) Timeline.requestDraw(); }
 });
 
 async function ensureOutput() {
@@ -244,7 +277,7 @@ async function refreshMedia() {
 }
 
 // ---------------- rendering ----------------
-function renderAll() { updateTitle(); renderList(); renderInspector(); renderPills(); prepareAround(); }
+function renderAll() { updateTitle(); renderList(); renderInspector(); renderPills(); prepareAround(); if (window.Timeline) Timeline.setOwnerFromSelection(); }
 
 function visibleRows() {
   const rows = [];
@@ -358,12 +391,14 @@ function selected() { return state.selectedId ? findCue(state.selectedId) : null
 function select(id, opts = {}) {
   state.selectedId = id;
   const f = id && findCue(id);
+  if (f && f.parent) state.collapsed.delete(f.parent.id);
   if (f && opts.movePlayhead !== false) {
     const top = f.parent ? f.parent : f.cue;
     const idx = state.show.cues.indexOf(top);
     if (idx >= 0) state.playhead = idx;
   }
   renderList(); renderInspector(); prepareAround();
+  Timeline.setOwnerFromSelection();
   const tr = document.querySelector(`#cueBody tr[data-id="${id}"]`);
   if (tr) tr.scrollIntoView({ block: 'nearest' });
 }
@@ -373,6 +408,7 @@ function setPlayhead(idx) {
   const c = state.show.cues[state.playhead];
   state.selectedId = c ? c.id : state.selectedId;
   renderList(); renderInspector(); prepareAround();
+  if (state.mode === 'edit') Timeline.setOwnerFromSelection();
   const tr = c && document.querySelector(`#cueBody tr[data-id="${c.id}"]`);
   if (tr) tr.scrollIntoView({ block: 'nearest' });
 }
@@ -596,7 +632,7 @@ function renderInspector() {
   const r1 = el('<div class="row2"></div>');
   r1.appendChild(field('Number', bindInput(c, 'number', { placeholder: 'e.g. B06' })));
   if (inGroup && c.type !== 'audio') {
-    if (!c.atAudioEnd) r1.appendChild(field('Time in song (s)', bindInput(c, 'preWait', { type: 'number', step: '0.1' })));
+    if (!c.atAudioEnd) { const ti = bindInput(c, 'preWait', { type: 'number', step: '0.1', after: () => Timeline.requestDraw() }); ti.id = 'insTime'; r1.appendChild(field('Time in song (s)', ti)); }
     else r1.appendChild(field('Before song end (s)', bindInput(c, 'endOffset', { type: 'number', step: '0.1' })));
   } else r1.appendChild(field(inGroup ? 'Start at (s)' : 'Pre-wait (s)', bindInput(c, 'preWait', { type: 'number', step: '0.1' })));
   ins.appendChild(r1);
@@ -647,6 +683,12 @@ function fileBlock(ins, c, label, isFolder) {
 }
 
 function inspectAudio(ins, c) {
+  const selF = findCue(c.id);
+  if (selF && !selF.parent && !c.playlist) {
+    const wb = el('<button>Add lighting cues to this song (make a timeline group)</button>');
+    wb.onclick = () => { const g = wrapInGroup(c); if (g) select(g.id); };
+    ins.appendChild(el('<div class="btnrow"></div>')).appendChild(wb);
+  }
   ins.appendChild(bindInput(c, 'playlist', { type: 'checkbox', label: 'Playlist – play every audio file in a folder, in name order', rerender: true, after: refreshMedia }));
   fileBlock(ins, c, c.playlist ? 'Playlist folder' : 'Audio file', c.playlist);
   ins.appendChild(el('<h4>Level & fades</h4>'));
@@ -707,7 +749,7 @@ function inspectOsc(ins, c) {
 
 function inspectGroup(ins, c) {
   ins.appendChild(el('<h4>Timeline group</h4>'));
-  ins.appendChild(el('<div class="help">Everything inside starts together when the group fires. Each cue inside waits for its own time from the start of the song (the first audio cue). Lighting cues follow the audio clock, so they stay in sync. Tick “Fire when the song ends” on the blue-out cue and it will land on the real end of the track.</div>'));
+  ins.appendChild(el('<div class="help">Everything inside starts together when the group fires. Each cue inside fires at its own time from the start of the song (the first audio or video cue). Lighting follows the media clock, so it stays in sync. Use the timeline below to see the waveform and drag cues into place.</div>'));
   const br = el('<div class="btnrow"></div>');
   for (const t of ['audio', 'video', 'osc', 'fade', 'stop']) {
     const b = el(`<button>+ ${TYPE_LABEL[t].toLowerCase()} inside</button>`);
@@ -738,6 +780,23 @@ function inspectStop(ins, c) {
   ins.appendChild(field('Target cue number (blank = stop everything)', bindInput(c, 'target', { placeholder: 'blank = all' })));
   ins.appendChild(field('Fade out (s)', bindInput(c, 'fade', { type: 'number', step: '0.1' })));
 }
+
+// Put a top-level song or video into a timeline group so lighting cues can be added to it.
+function wrapInGroup(cue) {
+  const f = findCue(cue.id);
+  if (!f || f.parent) return null;
+  const g = makeCue('group', { number: cue.number, name: cue.name, notes: cue.notes, color: cue.color || '#22c55e', continueMode: cue.continueMode, preWait: cue.preWait, children: [] });
+  cue.number = ''; cue.notes = ''; cue.continueMode = 'none'; cue.preWait = 0;
+  g.children.push(cue);
+  f.list.splice(f.index, 1, g);
+  state.collapsed.delete(g.id);
+  markDirty();
+  select(g.id);
+  log(`${g.number || g.name} is now a timeline group – add lighting cues on the timeline`);
+  return g;
+}
+$('#btnUndo').onclick = undo;
+$('#btnRedo').onclick = redo;
 
 // ---------------- modals ----------------
 function openModal(html, onMount) {
@@ -904,6 +963,8 @@ function setMode(m) {
   document.body.classList.toggle('mode-edit', m === 'edit');
   $('#btnMode').textContent = m === 'show' ? 'SHOW MODE' : 'Edit mode';
   renderList();
+  if (m === 'edit') Timeline.setOwnerFromSelection();
+  Timeline.requestDraw();
 }
 $('#btnMode').onclick = () => setMode(state.mode === 'show' ? 'edit' : 'show');
 $('#btnSettings').onclick = openSettings;
@@ -918,6 +979,7 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && (!typing || state.mode === 'show')) { e.preventDefault(); if (!e.repeat) go(); return; }
   if (typing) return;
   if (mod && e.key === '.') { e.preventDefault(); stopAll(); return; }
+  if (!mod && Timeline.handleKey(e)) { e.preventDefault(); return; }
   if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); moveCue(1); return; }
   if (e.key === 'ArrowUp' && e.altKey) { e.preventDefault(); moveCue(-1); return; }
   if (e.key === 'ArrowDown') { e.preventDefault(); state.mode === 'show' ? setPlayhead(state.playhead + 1) : moveSelection(1); return; }
@@ -950,6 +1012,12 @@ window.api.onMenu(async (cmd) => {
     case 'settings': openSettings(); break;
     case 'open-output': openOutput(); break;
     case 'help-osc': oscHelp(); break;
+    case 'undo': case 'redo': {
+      const a = document.activeElement, tag = (a && a.tagName || '').toLowerCase();
+      if (['input', 'textarea'].includes(tag) && a.type !== 'checkbox' && a.type !== 'range') document.execCommand(cmd);
+      else if (!modalOpen() && state.mode === 'edit') cmd === 'undo' ? undo() : redo();
+      break;
+    }
   }
 });
 window.api.onOpenPath(openPath);
@@ -988,6 +1056,8 @@ window.api.onOscIn(({ address, args, from }) => {
   state.oscIn = info.oscIn;
   await engine.setSink(state.settings.audioDeviceId);
   state.show = defaultShow();
+  resetHistory();
+  Timeline.init();
   renderAll();
   const pending = await window.api.pendingShow();
   const p = pending || state.settings.lastShowPath;

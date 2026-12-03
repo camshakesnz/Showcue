@@ -62,7 +62,7 @@ function play(cmd) {
   if (el.setSinkId && sinkId && sinkId !== 'default') el.setSinkId(sinkId).catch(() => {});
   el.onerror = () => { send({ type: 'error', id: cmd.id, message: 'Could not play video' }); removeLayer(cmd.id); };
   el.onloadedmetadata = () => {
-    if (layer.start) el.currentTime = layer.start;
+    if (layer.start || cmd.offset) el.currentTime = layer.start + (cmd.offset || 0);
     el.play().then(() => {
       const dur = (layer.end || el.duration) - layer.start;
       send({ type: 'started', id: cmd.id, duration: dur });
@@ -82,7 +82,7 @@ function play(cmd) {
       else { removeLayer(cmd.id); return; }
     }
     send({ type: 'time', id: cmd.id, t: el.currentTime - layer.start, paused: el.paused });
-  }, 200);
+  }, 100);
   el.src = cmd.src;
 }
 
@@ -99,6 +99,9 @@ window.api.onOutputCmd((cmd) => {
       if (!layer) break;
       if (cmd.fade > 0) { animate(layer, 'opacity', 0, cmd.fade, () => removeLayer(cmd.id)); if (layer.kind === 'video') animate(layer, 'volume', 0, cmd.fade); }
       else removeLayer(cmd.id);
+      break;
+    case 'seek':
+      if (layer && layer.kind === 'video') { try { layer.el.currentTime = layer.start + Math.max(0, cmd.t || 0); } catch (e) {} }
       break;
     case 'pause': if (layer && layer.kind === 'video') layer.el.pause(); break;
     case 'resume': if (layer && layer.kind === 'video') layer.el.play().catch(() => {}); break;
