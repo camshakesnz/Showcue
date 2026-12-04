@@ -6,7 +6,8 @@ const layers = new Map(); // id -> {el, kind, fade, end, start, loop}
 let z = 1;
 let sinkId = 'default';
 
-const send = (ev) => window.api.outputEvent(ev);
+const SCREEN = Number(new URLSearchParams(location.search).get('screen')) || 1;
+const send = (ev) => window.api.outputEvent({ ...ev, screen: SCREEN });
 
 function animate(layer, prop, to, duration, done) {
   const el = layer.el;
@@ -58,6 +59,8 @@ function play(cmd) {
   }
   el.preload = 'auto';
   el.playsInline = true;
+  layer.audio = !cmd.audioScreen || cmd.audioScreen === SCREEN;
+  el.muted = !layer.audio; // only one screen plays a video's sound
   el.volume = cmd.fadeIn > 0 ? 0 : clamp(cmd.volume ?? 1);
   if (el.setSinkId && sinkId && sinkId !== 'default') el.setSinkId(sinkId).catch(() => {});
   el.onerror = () => { send({ type: 'error', id: cmd.id, message: 'Could not play video' }); removeLayer(cmd.id); };
@@ -117,6 +120,8 @@ window.api.onOutputCmd((cmd) => {
       for (const l of layers.values()) if (l.kind === 'video' && l.el.setSinkId) l.el.setSinkId(sinkId === 'default' ? '' : sinkId).catch(() => {});
       break;
     case 'ident':
+      if (cmd.screen && cmd.screen !== SCREEN) break;
+      ident.textContent = `Screen ${SCREEN}${cmd.names && cmd.names[SCREEN - 1] ? ' – ' + cmd.names[SCREEN - 1] : ''}`;
       ident.style.display = cmd.on ? 'flex' : 'none';
       break;
   }

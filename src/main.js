@@ -17,7 +17,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWin = null;
-let outWin = null;
+const outWins = new Map(); // screen number (1-3) -> BrowserWindow
 let isDirty = false;
 let pendingOpenPath = null;
 let oscIn = null;
@@ -153,7 +153,7 @@ function createMainWindow() {
         }
         await new Promise((r) => setTimeout(r, 2500));
         fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'main.png'), (await mainWin.webContents.capturePage()).toPNG());
-        if (outWin) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'output.png'), (await outWin.webContents.capturePage()).toPNG());
+        for (const [n, w] of outWins) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, `output${n}.png`), (await w.webContents.capturePage()).toPNG());
       } catch (e) { console.log('snapshot failed', e); }
       app.exit(0);
     }, 5000);
@@ -168,7 +168,7 @@ function createMainWindow() {
       if (r === 0) { e.preventDefault(); mainWin.webContents.send('menu', 'save-then-quit'); return; }
     }
   });
-  mainWin.on('closed', () => { mainWin = null; if (outWin) outWin.close(); });
+  mainWin.on('closed', () => { mainWin = null; for (const w of outWins.values()) w.close(); });
 }
 
 function findDisplay(id) {
@@ -176,21 +176,27 @@ function findDisplay(id) {
   return all.find((d) => String(d.id) === String(id)) || null;
 }
 
-function openOutput(displayId) {
-  const d = findDisplay(displayId) || screen.getAllDisplays().find((x) => x.id !== screen.getPrimaryDisplay().id) || screen.getPrimaryDisplay();
-  const isPrimary = d.id === screen.getPrimaryDisplay().id;
-  if (outWin) { outWin.close(); outWin = null; }
-  outWin = new BrowserWindow({
-    x: d.bounds.x, y: d.bounds.y, width: isPrimary ? 960 : d.bounds.width, height: isPrimary ? 540 : d.bounds.height,
-    frame: isPrimary, backgroundColor: '#000000', title: 'ShowCue Output', show: false,
+function openOutput(screenNo, displayId) {
+  screenNo = Number(screenNo) || 1;
+  const prim = screen.getPrimaryDisplay();
+  const others = screen.getAllDisplays().filter((x) => x.id !== prim.id);
+  const d = findDisplay(displayId) || others[screenNo - 1] || others[0] || prim;
+  const isPrimary = d.id === prim.id;
+  const old = outWins.get(screenNo);
+  if (old) { old.removeAllListeners('closed'); old.close(); outWins.delete(screenNo); }
+  const win = new BrowserWindow({
+    x: d.bounds.x + (isPrimary ? 40 * screenNo : 0), y: d.bounds.y + (isPrimary ? 40 * screenNo : 0),
+    width: isPrimary ? 960 : d.bounds.width, height: isPrimary ? 540 : d.bounds.height,
+    frame: isPrimary, backgroundColor: '#000000', title: `ShowCue Output ${screenNo}`, show: false,
     fullscreen: !isPrimary, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' }
   });
-  outWin.setMenuBarVisibility(false);
-  outWin.loadURL(`${SCHEME}://local/ui/output.html`);
-  outWin.once('ready-to-show', () => { outWin.showInactive(); if (!isPrimary) outWin.setFullScreen(true); if (mainWin) mainWin.focus(); });
-  outWin.on('closed', () => { outWin = null; if (mainWin) mainWin.webContents.send('output:closed'); });
-  return { id: d.id, label: d.label || `${d.bounds.width}×${d.bounds.height}`, primary: isPrimary };
+  win.setMenuBarVisibility(false);
+  win.loadURL(`${SCHEME}://local/ui/output.html?screen=${screenNo}`);
+  win.once('ready-to-show', () => { win.showInactive(); if (!isPrimary) win.setFullScreen(true); if (mainWin) mainWin.focus(); });
+  win.on('closed', () => { if (outWins.get(screenNo) === win) outWins.delete(screenNo); if (mainWin) mainWin.webContents.send('output:closed', screenNo); });
+  outWins.set(screenNo, win);
+  return { screen: screenNo, id: d.id, label: d.label || `${d.bounds.width}×${d.bounds.height}`, primary: isPrimary };
 }
 
 // ---------- menu ----------
@@ -351,10 +357,17 @@ function registerIpc() {
     const prim = screen.getPrimaryDisplay().id;
     return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: `${d.label || 'Display ' + (i + 1)} – ${d.bounds.width}×${d.bounds.height}${d.id === prim ? ' (main screen)' : ''}`, primary: d.id === prim }));
   });
-  ipcMain.handle('output:open', (e, displayId) => openOutput(displayId));
-  ipcMain.handle('output:close', () => { if (outWin) outWin.close(); return true; });
-  ipcMain.handle('output:isOpen', () => !!outWin);
-  ipcMain.on('output:cmd', (e, cmd) => { if (outWin) outWin.webContents.send('output:cmd', cmd); });
+  ipcMain.handle('output:open', (e, { screen: n, displayId }) => openOutput(n, displayId));
+  ipcMain.handle('output:close', (e, n) => { const w = outWins.get(Number(n) || 1); if (w) w.close(); return true; });
+  ipcMain.handle('output:open-list', () => [...outWins.keys()]);
+  // 'play' goes only to the screens the cue asks for; every other command goes to all screens
+  // (each window ignores layers it doesn't have).
+  ipcMain.on('output:cmd', (e, cmd) => {
+    for (const [n, w] of outWins) {
+      if (cmd.screens && !cmd.screens.includes(n)) continue;
+      w.webContents.send('output:cmd', cmd);
+    }
+  });
   ipcMain.on('output:event', (e, ev) => { if (mainWin) mainWin.webContents.send('output:event', ev); });
 }
 

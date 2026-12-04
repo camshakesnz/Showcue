@@ -21,7 +21,7 @@ The first time ShowCue sends or receives OSC, macOS asks to allow **incoming con
 ## First-time setup (Show › Settings & Outputs, or Cmd+,)
 
 - **Audio output:** pick the interface that feeds the TF. Video sound goes to the same output.
-- **Video output screen:** pick the projector, then click **Open**. ShowCue remembers it and reopens it at launch.
+- **Video screens:** set up to 3 outputs, for example Projector, LED wall and Side screens. Give each a name and a display, then click **Open**. ShowCue remembers them and reopens them at launch. **Identify** shows the screen's number and name on that display.
 - **Backup machine:** tick this on the second Mac. It then plays everything but sends no OSC.
 - **OSC in:** port 53000. The Settings window shows this Mac's IP address for Companion.
 - **OSC destinations:** enter the Hog 4 PC's IP address. The port is 7001, the Hog's OSC input.
@@ -44,6 +44,14 @@ How each item is laid out:
 - **B06S – standby (blue).** Fires Hog `501.600` (blue in). It also takes down any slide that's still up, such as Awards. Tap and MC mic reminders appear in the STANDBY box.
 - **B06 – run (green).** A timeline group holding the song, one OSC cue per look at its time in the song, and `501.699` (blue out). The blue-out is set to **fire when the song ends**, so it always lands on the real end of the track. Look cues follow the audio clock, so pausing keeps them in sync.
 - MC, Awards, Raffle, Intermission and Video Project items each have their own cue. B00 and L00 are pre-show (Hog cue 10, logo and walk-in music). B00X and L00X are house to half (walk-in fades out). B99 and L99 are post-show.
+
+## Video and stills
+- **Screens:** each video or still cue has tick boxes for which screens it goes to. A video's sound plays from the lowest-numbered screen it's on.
+- **Replace:** on by default for new cues. The cue crossfades out whatever is already on those screens, using the fade-in time. A cue that's also on other screens stays up there.
+- **Without Replace:** the new cue layers on top.
+- **Stills:** stay up until they're replaced, stopped, or their "Show for" time runs out.
+- **Videos:** clear when they finish, unless **Loop** or **Hold last frame** is on.
+- **Clearing the screens:** use a **Stop** cue set to **All video & slides**.
 
 ## Running the show
 
@@ -149,6 +157,13 @@ Run it again after re-patching. It updates the palettes it made itself and never
 ### Hazers, house lights and other independents
 - **Independent fixtures:** tick **Independent** on a fixture in the Patch tab. Block cues and Release then leave it alone.
 - **Button-only cues:** put a haze cue (for example *HZON*: hazer output 40%, fan 60%) and a *HZOFF* cue in the cue list, and tick **Button only**. GO skips button-only cues. Fire them from a Stream Deck button in Companion with `/cue/HZON/start`.
+
+### Editing a palette for one fixture type
+Open a palette on the Palettes tab (turn on **Edit**, or Alt-click it). Under **Per fixture type**, click **Edit** next to a type. Its fixtures load into the Programmer with the palette's values. Adjust them, then click **Save for this fixture type** or **Save for selected fixtures only**. **Reset** puts a type back to the automatic conversion. A palette change shows on stage straight away wherever that palette is live, so you can tune colours by eye.
+
+### Blind and DMX output
+- **Blind:** the stage plot shows what you're programming while the rig keeps playing the cues.
+- **DMX: LIVE / OFF:** in the Programmer, this switches this computer's output on or off. When it's off, the rig holds its last values.
 
 ### Output (Settings)
 - **Send DMX from this computer:** off by default. Turn it on once you're connected to the lighting network.

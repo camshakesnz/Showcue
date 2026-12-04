@@ -196,7 +196,8 @@
   }
   function renderSelBar() {
     const s = $('#selInfo'); if (s) s.textContent = selectionText() + (lighting.prog.size ? ` · programmer: ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'}` : '');
-    const bl = $('#progBlind'); if (bl) bl.classList.toggle('on', lighting.blind);
+    const bl = $('#progBlind'); if (bl) { bl.classList.toggle('on', lighting.blind); bl.textContent = lighting.blind ? 'Blind ON' : 'Blind'; }
+    const dm = $('#progDmx'); if (dm) { const on = !!state.settings.dmxEnabled; dm.classList.toggle('live', on); dm.textContent = on ? 'DMX: LIVE' : 'DMX: OFF'; }
     const bo = $('#progBlackout'); if (bo) bo.classList.toggle('danger', lighting.blackout);
     const ar = $('#plotArrange'); if (ar) ar.classList.toggle('on', ui.arrange);
   }
@@ -212,6 +213,7 @@
     const p = $('#featPanel'); if (!p) return;
     p.innerHTML = '';
     if (!L().fixtures.length) { p.appendChild(el('<div class="help">Patch some fixtures first (Patch tab).</div>')); return; }
+    sessionBanner(p);
     if (!lighting.selection.length && ui.feat !== 'fx') p.appendChild(el('<div class="help warnline">Select fixtures on the plot or with the group buttons.</div>'));
     ({ intensity: panelIntensity, colour: panelColour, position: panelPosition, beam: panelBeam, fx: panelFx, raw: panelRaw }[ui.feat] || panelIntensity)(p);
   }
@@ -484,7 +486,7 @@
         if (ex && nameIn.value) ex.name = nameIn.value;
         // the selection now uses the palette
         lighting.progPalette(pal, lighting.selection.filter((f) => pal.byFixture[f]));
-        markDirty(); closeModal(); renderProgrammer(); if (ui.tab === 'palettes') renderPalettes();
+        markDirty(); closeModal(); if (ex) lighting.refreshPalette(ex.id); renderProgrammer(); if (ui.tab === 'palettes') renderPalettes();
         log(`${ex ? 'Updated' : 'Recorded'} ${KIND_LABEL[kind].toLowerCase()} palette “${pal.name}”`);
       };
     });
@@ -531,13 +533,25 @@
       r.appendChild(field('Number', bindInput(pal, 'number', { type: 'number', after: () => renderPalettesSoon() })));
       r.appendChild(field('Name', bindInput(pal, 'name', { after: () => renderPalettesSoon() })));
       box.appendChild(r);
-      if (pal.kind === 'colour') box.appendChild(field('Swatch / fallback colour', bindInput(pal, 'hex', { placeholder: '#ff0000', after: () => renderPalettesSoon() }), 'Fixtures not recorded in this palette get this colour, converted for them.'));
-      if (pal.kind === 'intensity') { const g = pal.generic = pal.generic || { dimmer: 1 }; box.appendChild(slider('Level for every fixture', g.dimmer, (x) => { g.dimmer = x; for (const k of Object.keys(pal.byFixture || {})) pal.byFixture[k].dimmer = x; for (const k of Object.keys(pal.byType || {})) pal.byType[k].dimmer = x; markDirty(); renderPalettesSoon(); })); }
-      const n = Object.keys(pal.byFixture || {}).length;
-      box.appendChild(el(`<div class="help">Holds values for ${n} fixture${n === 1 ? '' : 's'} and ${Object.keys(pal.byType || {}).length} fixture type(s). Used by ${countUses(pal.id)} cue(s).</div>`));
+      if (pal.kind === 'colour') box.appendChild(field('Colour (used for any fixture type without its own values)', bindInput(pal, 'hex', { placeholder: '#ff0000', after: () => { if (F.hexToRgb(pal.hex)) lighting.refreshPalette(pal.id); renderPalettesSoon(); } })));
+      if (pal.kind === 'intensity') { const g = pal.generic = pal.generic || { dimmer: 1 }; box.appendChild(slider('Level for every fixture', g.dimmer, (x) => { g.dimmer = x; for (const k of Object.keys(pal.byFixture || {})) pal.byFixture[k].dimmer = x; for (const k of Object.keys(pal.byType || {})) pal.byType[k].dimmer = x; markDirty(); lighting.refreshPalette(pal.id, 0); renderPalettesSoon(); })); }
+      box.appendChild(el(`<div class="help">Used by ${countUses(pal.id)} cue(s). Changes show on stage straight away wherever this palette is live.</div>`));
+      box.appendChild(el('<h4>Per fixture type</h4>'));
+      box.appendChild(el('<div class="help">Each fixture type can have its own values for this palette – e.g. a pink that really looks pink on the wash lights. Edit opens them in the Programmer.</div>'));
+      for (const [tk, infs] of typesPatched()) {
+        const has = (pal.byType && pal.byType[tk]) || infs.some((i) => pal.byFixture && pal.byFixture[i.fix.id]);
+        const fallback = (pal.kind === 'colour' && pal.hex) || pal.generic;
+        const vals = lighting.paletteValuesFor(pal, infs[0].fix.id);
+        const st = has ? 'own values' : fallback ? (Object.keys(vals).length ? 'automatic' : 'not used by this type') : 'no values';
+        const sw = pal.kind === 'colour' && Object.keys(vals).length ? `<span class="tsw2" style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${F.rgbToHex(F.previewColour(infs[0], { ...infs[0].def, ...vals }))}"></span> ` : '';
+        const row = el(`<div class="typerow"><span class="tname2" title="${esc(typeName(infs[0]))}">${sw}${esc(typeName(infs[0]))} <span class="tstate">× ${infs.length}</span></span><span class="tstate">${st}</span></div>`);
+        row.appendChild(btn('Edit', () => startPaletteSession(pal, tk, infs.map((i) => i.fix.id))));
+        if (has && fallback) row.appendChild(btn('Reset', () => { if (pal.byType) delete pal.byType[tk]; for (const i of infs) if (pal.byFixture) delete pal.byFixture[i.fix.id]; markDirty(); lighting.refreshPalette(pal.id); renderPalEditor(); }, 'ghost'));
+        box.appendChild(row);
+      }
       const row = el('<div class="btnrow wrap"></div>');
       row.append(
-        btn('Update from programmer', () => { if (lighting.recordPalette(pal.kind, pal.name, pal)) { markDirty(); log(`Updated ${pal.name}`); renderPalettes(); } }),
+        btn('Update from programmer', () => { if (lighting.recordPalette(pal.kind, pal.name, pal)) { markDirty(); lighting.refreshPalette(pal.id); log(`Updated ${pal.name}`); renderPalettes(); } }),
         btn('Select its fixtures', () => lighting.select(Object.keys(pal.byFixture || {}).filter((f) => lighting.info.has(f)))),
         btn('Delete', () => { const u = countUses(pal.id); if (!confirm(`Delete palette “${pal.name}”?${u ? ` ${u} cue(s) use it and will lose those values.` : ''}`)) return; L().palettes.splice(L().palettes.indexOf(pal), 1); ui.palEdit = null; markDirty(); renderPalettes(); }, 'danger-text')
       );
@@ -569,6 +583,60 @@
         btn('Delete', () => { if (!confirm(`Delete FX “${fx.name}”? Cues keep a copy of its settings.`)) return; L().fx.splice(L().fx.indexOf(fx), 1); ui.palEdit = null; markDirty(); renderPalettes(); }, 'danger-text'));
       box.appendChild(row);
     }
+  }
+  function typesPatched() {
+    const m = new Map();
+    for (const inf of lighting.info.values()) { const k = lighting.typeKey(inf); if (!m.has(k)) m.set(k, []); m.get(k).push(inf); }
+    return m;
+  }
+  function typeName(inf) { return `${inf.profile ? inf.profile.manufacturer + ' ' + inf.profile.model : '?'}${inf.mode ? ' (' + inf.mode.name + ')' : ''}`; }
+  // Palette editing session: load a palette's values for one fixture type into the programmer, tweak, save back.
+  function startPaletteSession(pal, typeKey, fids) {
+    const feat = window.LightingEngine.KIND_FEATURE[pal.kind];
+    const attrs = feat ? F.FEATURES[feat] : F.ALL_ATTRS;
+    for (const fid of fids) {
+      const spec = lighting.prog.get(fid) || {};
+      for (const a of attrs) delete spec[a];
+      delete spec['@' + pal.kind];
+      Object.assign(spec, lighting.paletteValuesFor(pal, fid));
+      if (pal.kind !== 'intensity' && spec.dimmer === undefined && (lighting.outputValue(fid, 'dimmer') || 0) < 0.05) spec.dimmer = 1; // so you can see it
+      lighting.prog.set(fid, spec);
+      if (pal.kind === 'colour' && pal.hex) lighting.progHex.set(fid, pal.hex);
+    }
+    ui.palSession = { palId: pal.id, typeKey, fids };
+    lighting.select(fids);
+    ui.feat = { intensity: 'intensity', colour: 'colour', position: 'position', beam: 'beam' }[pal.kind] || 'raw';
+    lighting.emit('programmer');
+    setTab('programmer');
+  }
+  function sessionBanner(p) {
+    const ses = ui.palSession; if (!ses) return;
+    const pal = lighting.palette(ses.palId); if (!pal) { ui.palSession = null; return; }
+    const inf = lighting.info.get(ses.fids[0]);
+    const b = el(`<div class="palsession">Editing <b>${esc(KIND_LABEL[pal.kind])} palette “${esc(pal.name)}”</b> for <b>${esc(inf ? typeName(inf) : 'fixtures')}</b> (${ses.fids.length}). Adjust the selected fixtures, then save.<div class="btnrow wrap"></div></div>`);
+    const row = b.querySelector('.btnrow');
+    const save = (onlySel) => {
+      const feat = window.LightingEngine.KIND_FEATURE[pal.kind];
+      const attrs = feat ? F.FEATURES[feat] : F.ALL_ATTRS;
+      const fids = onlySel ? lighting.selection.filter((f) => ses.fids.includes(f)) : ses.fids;
+      pal.byFixture = pal.byFixture || {}; pal.byType = pal.byType || {};
+      let first = null;
+      for (const fid of fids) {
+        const vals = lighting.resolveSpec(fid, lighting.prog.get(fid) || {});
+        const keep = {}; for (const a of attrs) if (vals[a] !== undefined) keep[a] = vals[a];
+        if (!Object.keys(keep).length) continue;
+        pal.byFixture[fid] = keep; if (!first) first = keep;
+      }
+      if (!onlySel && first) pal.byType[ses.typeKey] = first;
+      lighting.progRelease(ses.fids);
+      lighting.refreshPalette(pal.id);
+      ui.palSession = null; markDirty();
+      log(`Saved “${pal.name}” for ${fids.length} fixture(s)`);
+      ui.palEdit = { type: 'pal', id: pal.id }; setTab('palettes');
+    };
+    row.append(btn('Save for this fixture type', () => save(false), 'primary'), btn('Save for selected fixtures only', () => save(true)),
+      btn('Cancel', () => { lighting.progRelease(ses.fids); ui.palSession = null; renderProgrammer(); }, 'ghost'));
+    p.appendChild(b);
   }
   let palTimer = null;
   function renderPalettesSoon(editor) { clearTimeout(palTimer); palTimer = setTimeout(() => { renderPalCols(); if (editor) renderPalEditor(); }, 150); }
@@ -1027,7 +1095,13 @@
     $('#progLocate').onclick = () => lighting.locate();
     $('#progRecord').onclick = recordCueDialog;
     $('#progRecPal').onclick = () => recordPaletteDialog(ui.feat === 'fx' || ui.feat === 'raw' ? 'all' : ui.feat);
-    $('#progBlind').onclick = () => { lighting.blind = !lighting.blind; renderSelBar(); log(lighting.blind ? 'Blind: programmer not output' : 'Programmer live'); };
+    $('#progBlind').onclick = () => { lighting.blind = !lighting.blind; renderSelBar(); log(lighting.blind ? 'Blind: the plot shows your programming, the rig keeps playing the cues' : 'Programmer live on the rig'); };
+    $('#progDmx').onclick = async () => {
+      const on = !state.settings.dmxEnabled;
+      await applySettings({ dmxEnabled: on });
+      log(on ? (state.settings.backupMode ? 'DMX output on – but this is the backup machine, so nothing is sent' : 'DMX output LIVE') : 'DMX output OFF – the rig holds its last values', on ? '' : 'err');
+      renderSelBar();
+    };
     $('#progBlackout').onclick = () => { lighting.blackout = !lighting.blackout; renderSelBar(); };
     $('#plotArrange').onclick = () => { ui.arrange = !ui.arrange; renderSelBar(); };
     $('#selPrev').onclick = () => stepSel(-1); $('#selNext').onclick = () => stepSel(1);

@@ -35,9 +35,9 @@ contextBridge.exposeInMainWorld('api', {
   fixtureImport: () => ipcRenderer.invoke('fixtures:import'),
 
   listDisplays: () => ipcRenderer.invoke('displays:list'),
-  openOutput: (id) => ipcRenderer.invoke('output:open', id),
-  closeOutput: () => ipcRenderer.invoke('output:close'),
-  outputIsOpen: () => ipcRenderer.invoke('output:isOpen'),
+  openOutput: (screen, displayId) => ipcRenderer.invoke('output:open', { screen, displayId }),
+  closeOutput: (screen) => ipcRenderer.invoke('output:close', screen),
+  openOutputs: () => ipcRenderer.invoke('output:open-list'),
   outputCmd: (cmd) => ipcRenderer.send('output:cmd', cmd),
   outputEvent: (ev) => ipcRenderer.send('output:event', ev),
 

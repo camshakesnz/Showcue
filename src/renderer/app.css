@@ -256,6 +256,20 @@ table.pe textarea { min-height: 30px; width: 260px; }
 .swpick input { width: auto; }
 .btn-badge { font-size: 9px; font-weight: 700; color: #111; background: #94a3b8; border-radius: 3px; padding: 1px 4px; margin-left: 6px; vertical-align: 1px; }
 
+.screen-row { display: grid; grid-template-columns: 22px 18px 1fr 1.6fr auto auto auto; gap: 6px; align-items: center; margin-bottom: 5px; }
+.screen-row .snum { font-weight: 700; color: var(--dim); }
+.screens-pick { display: flex; flex-direction: column; gap: 4px; }
+.screens-pick label { display: flex; gap: 6px; align-items: center; color: var(--text); font-size: 12px; }
+.screens-pick label.off { color: var(--dim); }
+.screens-pick input { width: auto; }
+.palsession { background: #3b2f0b; border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; font-size: 12px; }
+.palsession .btnrow { margin: 6px 0 0; }
+.typerow { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid #22262d; font-size: 12px; }
+.typerow .tname2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.typerow .tstate { color: var(--dim); font-size: 11px; white-space: nowrap; }
+.typerow button { padding: 2px 7px; font-size: 11px; }
+#progDmx.live { background: #14532d; border-color: var(--go); color: #fff; }
+
 /* Settings: outputs */
 .out-row { display: grid; grid-template-columns: 34px 70px 90px 160px 1fr 90px 32px; gap: 6px; margin-bottom: 5px; align-items: center; }
 .out-head { font-size: 11px; color: var(--dim); }

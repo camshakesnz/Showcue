@@ -57,7 +57,7 @@ function makeCue(type, extra = {}) {
   const base = { id: newId(), number: '', name: '', type, preWait: 0, continueMode: 'none', notes: '', color: '', disabled: false };
   const byType = {
     audio: { file: '', level: 0, fadeIn: 0, fadeOut: 0, start: 0, end: 0, loop: false, playlist: false },
-    video: { file: '', level: 0, fadeIn: 0, fadeOut: 0, start: 0, end: 0, loop: false, fit: 'contain', holdLastFrame: false, imageDuration: 0 },
+    video: { file: '', level: 0, fadeIn: 0.5, fadeOut: 0, start: 0, end: 0, loop: false, fit: 'contain', holdLastFrame: false, imageDuration: 0, screens: [1], replace: true },
     osc: { destination: (state.show && state.show.settings.oscDestinations[0] || {}).id || '', address: '/hog/playback/go/0', args: '' },
     group: { children: [] },
     light: { light: LightingEngine.emptyLight() },
@@ -192,21 +192,31 @@ const engine = new Engine({
   changed: () => { scheduleRowState(); if (window.Timeline) Timeline.requestDraw(); }
 });
 
-async function ensureOutput() {
-  if (await window.api.outputIsOpen()) return;
-  await openOutput();
+// ---------- video outputs (up to 3 screens) ----------
+function videoOutputs() {
+  const s = state.settings;
+  if (!Array.isArray(s.videoOutputs) || !s.videoOutputs.length) {
+    s.videoOutputs = [1, 2, 3].map((n) => ({ name: `Screen ${n}`, displayId: n === 1 ? s.videoDisplayId || null : null, enabled: n === 1 }));
+  }
+  return s.videoOutputs;
 }
-async function openOutput() {
-  const ready = new Promise((res) => { outputReady = res; setTimeout(res, 3000); });
-  const r = await window.api.openOutput(state.settings.videoDisplayId);
+const outputWaiters = new Map();
+async function ensureOutput(screens = [1]) {
+  const open = await window.api.openOutputs();
+  for (const n of screens) if (!open.includes(n)) await openOutput(n);
+}
+async function openOutput(n = 1) {
+  const cfg = videoOutputs()[n - 1] || {};
+  const ready = new Promise((res) => { outputWaiters.set(n, res); setTimeout(res, 3000); });
+  const r = await window.api.openOutput(n, cfg.displayId);
   await ready;
   window.api.outputCmd({ op: 'sink', sinkId: state.settings.audioDeviceId });
-  state.outputOpen = true;
-  log(`Video output open on ${r.label}${r.primary ? ' (main screen – no second display found)' : ''}`);
+  state.outputsOpen = await window.api.openOutputs();
+  log(`Screen ${n} (${cfg.name || 'output'}) open on ${r.label}${r.primary ? ' – as a window on the main screen (that display isn’t connected)' : ''}`);
   renderPills();
 }
-window.api.onOutputEvent((ev) => { if (ev.type === 'ready' && outputReady) { outputReady(); outputReady = null; } });
-window.api.onOutputClosed(() => { state.outputOpen = false; renderPills(); });
+window.api.onOutputEvent((ev) => { if (ev.type === 'ready') { const w = outputWaiters.get(ev.screen || 1); if (w) { w(); outputWaiters.delete(ev.screen || 1); } } });
+window.api.onOutputClosed(async () => { state.outputsOpen = await window.api.openOutputs(); renderPills(); });
 
 // ---------------- logging ----------------
 function log(msg, cls = '') {
@@ -254,11 +264,11 @@ function cueDuration(c) {
 function targetText(c) {
   switch (c.type) {
     case 'audio': return c.playlist ? `Playlist: ${baseName(c.file) || '(choose folder)'}` : baseName(c.file) || '(no file)';
-    case 'video': return baseName(c.file) || '(no file)';
+    case 'video': return (baseName(c.file) || '(no file)') + (Array.isArray(c.screens) && (c.screens.length > 1 || c.screens[0] !== 1) ? `  → screen ${c.screens.join('+')}` : '');
     case 'osc': { const d = (state.show.settings.oscDestinations || []).find((x) => x.id === c.destination); return `${c.args || ''}  → ${d ? d.name : '?'}  ${c.address}`; }
     case 'group': { const n = (c.children || []).length; const a = (c.children || []).find((x) => x.type === 'audio'); return `${n} cue${n === 1 ? '' : 's'}${a ? ' · ' + (a.name || baseName(a.file)) : ''}`; }
     case 'fade': return `→ ${c.target || '?'}  to ${Number(c.level) <= -60 ? '-∞' : c.level + ' dB'}${c.stopWhenDone ? ', stop' : ''}`;
-    case 'stop': return c.target ? `→ ${c.target}` : 'ALL';
+    case 'stop': return c.scope === 'video' ? 'All video & slides' : c.scope === 'audio' ? 'All audio' : c.target ? `→ ${c.target}` : 'ALL';
     case 'light': return LightUI.lightSummary(c.light);
     default: return '';
   }
@@ -342,8 +352,9 @@ function renderPills() {
   $('#pillBackup').classList.toggle('hidden', !s.backupMode);
   $('#pillAudio').textContent = 'Audio: ' + (s.audioDeviceLabel || 'System default');
   const pv = $('#pillVideo');
-  pv.textContent = 'Video: ' + (state.outputOpen ? 'open' : 'closed');
-  pv.classList.toggle('ok', state.outputOpen);
+  const openN = (state.outputsOpen || []).length;
+  pv.textContent = 'Video: ' + (openN ? `${openN} screen${openN === 1 ? '' : 's'}` : 'closed');
+  pv.classList.toggle('ok', openN > 0);
   const po = $('#pillOscIn');
   const o = state.oscIn;
   po.textContent = o ? (o.ok ? `OSC in: ${o.port}` : `OSC in: ${o.error === 'disabled' ? 'off' : 'ERROR ' + (o.error || '')}`) : 'OSC in: –';
@@ -738,6 +749,18 @@ function inspectVideo(ins, c) {
   fileBlock(ins, c, 'Video or image file');
   const isImg = kindOfFile(c.file) === 'image';
   ins.appendChild(el('<h4>Output</h4>'));
+  const outs = videoOutputs();
+  c.screens = Array.isArray(c.screens) && c.screens.length ? c.screens : [1];
+  const scr = el('<div class="screens-pick"></div>');
+  outs.forEach((o, i) => {
+    const n = i + 1;
+    const lab = el(`<label class="${o.enabled === false ? 'off' : ''}"><input type="checkbox"> ${n}: ${esc(o.name || 'Screen ' + n)}</label>`);
+    const cb = lab.querySelector('input'); cb.checked = c.screens.includes(n);
+    cb.onchange = () => { c.screens = outs.map((_, k) => k + 1).filter((k) => (k === n ? cb.checked : c.screens.includes(k))); if (!c.screens.length) { c.screens = [n]; cb.checked = true; } markDirty(); renderList(); };
+    scr.appendChild(lab);
+  });
+  ins.appendChild(field('Screens', scr, 'Sound comes from the lowest-numbered screen only. Name and assign the screens in Settings.'));
+  ins.appendChild(bindInput(c, 'replace', { type: 'checkbox', label: 'Replace what’s already on these screens (crossfades over the fade-in time)' }));
   ins.appendChild(field('Fit', bindInput(c, 'fit', { type: 'select', options: [['contain', 'Fit (letterbox)'], ['cover', 'Fill (crop)'], ['stretch', 'Stretch']] })));
   const r = el('<div class="row2"></div>');
   r.appendChild(field('Fade in (s)', bindInput(c, 'fadeIn', { type: 'number', step: '0.1' })));
@@ -752,7 +775,7 @@ function inspectVideo(ins, c) {
     ins.appendChild(bindInput(c, 'loop', { type: 'checkbox', label: 'Loop' }));
     ins.appendChild(bindInput(c, 'holdLastFrame', { type: 'checkbox', label: 'Hold last frame when it ends' }));
   }
-  ins.appendChild(el('<div class="help">Slides and videos stack: the newest is on top. Use a Stop or Fade cue (opacity 0) to take one down.</div>'));
+  ins.appendChild(el(`<div class="help">${isImg ? 'Stills stay up until they’re replaced, stopped or timed out.' : 'Videos clear when they finish unless Loop or Hold last frame is on.'} Without “Replace”, a new cue layers on top of what’s there. To clear the screens, use a Stop cue set to “All video & slides”.</div>`));
 }
 
 function inspectOsc(ins, c) {
@@ -798,7 +821,8 @@ function inspectFade(ins, c) {
 }
 function inspectStop(ins, c) {
   ins.appendChild(el('<h4>Stop</h4>'));
-  ins.appendChild(field('Target cue number (blank = stop everything)', bindInput(c, 'target', { placeholder: 'blank = all' })));
+  ins.appendChild(field('Stop what', bindInput(c, 'scope', { type: 'select', options: [['', 'Everything (or one cue below)'], ['video', 'All video & slides (clear the screens)'], ['audio', 'All audio']], rerender: true })));
+  if (!c.scope) ins.appendChild(field('Target cue number (blank = stop everything)', bindInput(c, 'target', { placeholder: 'blank = all' })));
   ins.appendChild(field('Fade out (s)', bindInput(c, 'fade', { type: 'number', step: '0.1' })));
 }
 
@@ -842,9 +866,7 @@ async function openSettings() {
     <div class="field"><label>Audio output</label><select id="setAudio">
       ${devices.map((d, i) => `<option value="${esc(d.deviceId)}" ${d.deviceId === s.audioDeviceId ? 'selected' : ''}>${esc(d.label || (d.deviceId === 'default' ? 'System default' : 'Output ' + (i + 1)))}</option>`).join('') || '<option value="default">System default</option>'}
     </select><div class="help">Audio and video sound both go here. Pick your USB interface / the TF’s USB audio.</div></div>
-    <div class="field"><label>Video / slide output screen</label><div class="inline"><select id="setDisplay">
-      ${displays.map((d) => `<option value="${d.id}" ${String(d.id) === String(s.videoDisplayId) ? 'selected' : ''}>${esc(d.label)}</option>`).join('')}
-    </select><button id="setOpenOut" class="fixed">Open</button><button id="setCloseOut" class="fixed">Close</button><button id="setIdent" class="fixed">Identify</button></div></div>
+    <div class="field"><label>Video / slide screens (video cues choose which of these they go to)</label><div id="setScreens"></div></div>
     <div class="check"><input type="checkbox" id="setBackup" ${s.backupMode ? 'checked' : ''}><label for="setBackup"><b>Backup machine</b> – play audio and video but never send OSC (so the Hog only gets cues from the main machine)</label></div>
     <div class="row2">
       <div class="field"><label>OSC in port (Companion → ShowCue)</label><input id="setOscPort" type="number" value="${s.oscInPort}"></div>
@@ -881,11 +903,22 @@ async function openSettings() {
       const opt = e.target.selectedOptions[0];
       await applySettings({ audioDeviceId: e.target.value, audioDeviceLabel: opt ? opt.textContent : '' });
     };
-    $('#setDisplay', root).onchange = (e) => applySettings({ videoDisplayId: e.target.value });
-    $('#setOpenOut', root).onclick = async () => { await applySettings({ videoDisplayId: $('#setDisplay', root).value }); await openOutput(); };
-    $('#setCloseOut', root).onclick = () => window.api.closeOutput();
-    let identOn = false;
-    $('#setIdent', root).onclick = async () => { await ensureOutput(); identOn = !identOn; window.api.outputCmd({ op: 'ident', on: identOn }); if (identOn) setTimeout(() => { identOn = false; window.api.outputCmd({ op: 'ident', on: false }); }, 4000); };
+    const outs = videoOutputs();
+    const sc = $('#setScreens', root);
+    const saveOuts = () => applySettings({ videoOutputs: outs, videoDisplayId: outs[0].displayId });
+    outs.forEach((o, i) => {
+      const n = i + 1;
+      const row = el(`<div class="screen-row"><input type="checkbox" title="Use this screen"><span class="snum">${n}</span><input class="sname" placeholder="Name"><select class="sdisp"><option value="">Choose a display…</option>${displays.map((d) => `<option value="${d.id}">${esc(d.label)}</option>`).join('')}</select><button>Open</button><button>Close</button><button>Identify</button></div>`);
+      const [en, , nm, disp, openB, closeB, idB] = row.children;
+      en.checked = o.enabled !== false; nm.value = o.name || `Screen ${n}`; disp.value = o.displayId ? String(o.displayId) : '';
+      en.onchange = () => { o.enabled = en.checked; saveOuts(); };
+      nm.oninput = () => { o.name = nm.value; saveOuts(); };
+      disp.onchange = () => { o.displayId = disp.value || null; saveOuts(); };
+      openB.onclick = async () => { await saveOuts(); await openOutput(n); };
+      closeB.onclick = () => window.api.closeOutput(n);
+      idB.onclick = async () => { await ensureOutput([n]); window.api.outputCmd({ op: 'ident', on: true, screen: n, names: outs.map((x) => x.name) }); setTimeout(() => window.api.outputCmd({ op: 'ident', on: false, screen: n }), 4000); };
+      sc.appendChild(row);
+    });
     $('#setBackup', root).onchange = (e) => applySettings({ backupMode: e.target.checked });
     $('#setOscPort', root).onchange = (e) => applySettings({ oscInPort: Number(e.target.value) || 53000 });
     $('#setOscOn', root).onchange = (e) => applySettings({ oscInEnabled: e.target.checked });
@@ -1035,7 +1068,7 @@ window.api.onMenu(async (cmd) => {
     case 'duplicate': duplicateCue(); break;
     case 'toggle-mode': setMode(state.mode === 'show' ? 'edit' : 'show'); break;
     case 'settings': openSettings(); break;
-    case 'open-output': openOutput(); break;
+    case 'open-output': for (const [i, o] of videoOutputs().entries()) if (o.enabled !== false) openOutput(i + 1); break;
     case 'help-osc': oscHelp(); break;
     case 'undo': case 'redo': {
       const a = document.activeElement, tag = (a && a.tagName || '').toLowerCase();
@@ -1079,6 +1112,7 @@ window.api.onOscIn(({ address, args, from }) => {
   state.settings = await window.api.getSettings();
   const info = await window.api.appInfo();
   state.oscIn = info.oscIn;
+  videoOutputs();
   await engine.setSink(state.settings.audioDeviceId);
   state.show = defaultShow();
   LightingEngine.ensureLighting(state.show);
@@ -1095,6 +1129,8 @@ window.api.onOscIn(({ address, args, from }) => {
   }
   // open the video output automatically if a second screen was chosen before and is connected
   const displays = await window.api.listDisplays();
-  if (state.settings.videoDisplayId && displays.some((d) => String(d.id) === String(state.settings.videoDisplayId) && !d.primary)) openOutput();
+  for (const [i, o] of videoOutputs().entries()) {
+    if (o.enabled !== false && o.displayId && displays.some((d) => String(d.id) === String(o.displayId) && !d.primary)) await openOutput(i + 1);
+  }
   if (state.settings.backupMode) log('Backup mode is ON – this machine will not send OSC', 'err');
 })();

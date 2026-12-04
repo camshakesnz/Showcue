@@ -194,11 +194,28 @@ class VideoInstance extends Instance {
     if (!c.file) { this.engine.log(`${this.label}: no file chosen`, 'err'); this.finish(); return; }
     const path = this.engine.host.resolvePath(c.file);
     this.kind = kindOfFile(path) === 'image' ? 'image' : 'video';
+    this.screens = (Array.isArray(c.screens) && c.screens.length ? c.screens : [1]).map(Number).sort();
+    this.audioScreen = this.screens[0];
     this.engine.videos.set(this.id, this);
-    this.engine.host.ensureOutput().then(() => {
+    // "Replace": take down whatever else is on these screens, crossfading over this cue's fade-in
+    if (c.replace) {
+      for (const v of this.engine.videos.values()) {
+        if (v === this || !v.live || !v.screens) continue;
+        const overlap = v.screens.filter((n) => this.screens.includes(n));
+        if (!overlap.length) continue;
+        const f = Math.max(0.05, Number(c.fadeIn) || 0);
+        if (overlap.length === v.screens.length) { v.cancelled = true; v.stop(f); }
+        else { // keep it on its other screens
+          window.api.outputCmd({ op: 'stop', id: v.id, fade: f, screens: overlap });
+          v.screens = v.screens.filter((n) => !overlap.includes(n));
+          if (!v.screens.includes(v.audioScreen)) v.audioScreen = v.screens[0];
+        }
+      }
+    }
+    this.engine.host.ensureOutput(this.screens).then(() => {
       if (this.state === 'done') return;
       window.api.outputCmd({
-        op: 'play', id: this.id, kind: this.kind, src: mediaURL(path),
+        op: 'play', id: this.id, kind: this.kind, src: mediaURL(path), screens: this.screens, audioScreen: this.audioScreen,
         volume: dbToGain(Math.min(0, Number(c.level) || 0)), opacity: 1,
         fadeIn: Number(this.startOffset) > 0 ? 0 : Number(c.fadeIn) || 0, loop: !!c.loop, start: Number(c.start) || 0, end: Number(c.end) || 0,
         offset: Math.max(0, Number(this.startOffset) || 0),
@@ -209,6 +226,10 @@ class VideoInstance extends Instance {
     else this.pos = Math.max(0, Number(this.startOffset) || 0);
   }
   onEvent(ev) {
+    if (ev.screen && this.audioScreen && ev.screen !== this.audioScreen) { // other screens: only report problems
+      if (ev.type === 'error') this.engine.log(`${this.label} (screen ${ev.screen}): ${ev.message}`, 'err');
+      return;
+    }
     if (ev.type === 'started') { this.started = true; this.played = true; this.lastTimeAt = performance.now(); if (this.kind === 'video') this.duration = ev.duration; }
     else if (ev.type === 'time') { this.pos = ev.t; this.lastTimeAt = performance.now(); this.outPaused = !!ev.paused; }
     else if (ev.type === 'error') { this.engine.log(`${this.label}: ${ev.message}`, 'err'); this.finish(true); }
@@ -427,7 +448,11 @@ class StopInstance extends Instance {
   start() {
     const c = this.cue;
     const fade = Math.max(0, Number(c.fade) || 0);
-    if (!c.target) this.engine.stopAll(fade, this);
+    if (c.scope === 'video' || c.scope === 'audio') {
+      const T = c.scope === 'video' ? VideoInstance : AudioInstance;
+      this.engine.instances.filter((i) => i.live && i instanceof T && i !== this).forEach((i) => { i.cancelled = true; i.stop(fade); });
+      if (c.scope === 'video') window.api.outputCmd({ op: 'stopAll', fade });
+    } else if (!c.target) this.engine.stopAll(fade, this);
     else {
       const t = this.engine.instancesFor(c.target);
       if (!t.length) this.engine.log(`${this.label}: nothing playing for cue ${c.target}`, '');

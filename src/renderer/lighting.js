@@ -70,6 +70,7 @@
       this.order = [];
       this.stage = new Map();   // fid -> Map(attr -> {from,to,t0,dur})
       this.stageFx = new Map(); // `${fid}|${kind}` -> fx instance
+      this.stageRefs = new Map(); // `${fid}|${kind}` -> palette id currently on stage (for live palette edits)
       this.prog = new Map();    // fid -> spec {attr: number|{p}, '@kind': {p}}
       this.progFx = new Map();
       this.progHex = new Map(); // fid -> last picked colour (for palette swatches)
@@ -188,6 +189,10 @@
       let maxT = 0;
       const touched = new Map();
       for (const [fid, spec] of per) {
+        for (const [k, v] of Object.entries(spec)) {
+          if (k[0] === '@' && v && v.p) this.stageRefs.set(fid + '|' + k.slice(1), v.p);
+          else if (k[0] !== '@') this.stageRefs.delete(fid + '|' + (F.ATTR_FEATURE[k] || ''));
+        }
         const vals = this.resolveSpec(fid, spec);
         touched.set(fid, vals);
         for (const [a, v] of Object.entries(vals)) { const d = ft(F.ATTR_FEATURE[a] || 'control'); maxT = Math.max(maxT, d); this.setStage(fid, a, v, d); }
@@ -195,6 +200,7 @@
       if (light.block) {
         for (const [fid, inf] of this.info) {
           if (inf.fix.independent) continue; // hazers, house lights etc. keep their state
+          if (!per.has(fid)) for (const k of [...this.stageRefs.keys()]) if (k.startsWith(fid + '|')) this.stageRefs.delete(k);
           const t = touched.get(fid) || {};
           for (const a of F.attrsOf(inf)) if (t[a] === undefined) { const d = ft(F.ATTR_FEATURE[a] || 'control'); this.setStage(fid, a, inf.def[a] || 0, d); }
         }
@@ -219,9 +225,17 @@
       for (const fid of (targets && targets.fixtures) || []) add(fid);
       return out;
     }
-    refresh() { // palettes or patch edited: re-resolve nothing (cues hold refs), just redraw
+    // A palette was edited: anything on stage that came from it updates straight away.
+    refreshPalette(pid, fade = 0.3) {
+      const pal = this.palette(pid); if (!pal) return;
+      for (const [key, p] of this.stageRefs) {
+        if (p !== pid) continue;
+        const fid = key.split('|')[0];
+        for (const [a, v] of Object.entries(this.paletteValuesFor(pal, fid))) this.setStage(fid, a, v, fade);
+      }
       this.emit('stage');
     }
+    refresh() { this.emit('stage'); }
     releaseAll(fade = 0) {
       for (const [fid, inf] of this.info) if (!inf.fix.independent) for (const a of F.attrsOf(inf)) this.setStage(fid, a, inf.def[a] || 0, F.ATTR_FEATURE[a] === 'intensity' ? fade : 0);
       this.stageFx.clear();
@@ -515,16 +529,18 @@
         const vals = {};
         for (const a of F.attrsOf(inf)) vals[a] = this.current(fid, a);
         for (const kind of ['intensity', 'position', 'colour', 'beam']) { const fx = this.stageFx.get(fid + '|' + kind); if (fx) this.applyFx(fx, vals, inf, (t - fx.t0) / 1000); }
-        if (!this.blind) {
-          const spec = this.prog.get(fid);
-          if (spec) Object.assign(vals, this.resolveSpec(fid, spec));
-          for (const kind of ['intensity', 'position', 'colour', 'beam']) { const fx = this.progFx.get(fid + '|' + kind); if (fx) this.applyFx(fx, vals, inf, (t - fx.t0) / 1000); }
-        }
-        const dim = F.clamp01(vals.dimmer || 0) * this.gm * (this.blackout ? 0 : 1);
-        const out = { ...vals };
+        const stageVals = this.blind ? { ...vals } : null;
+        const spec = this.prog.get(fid);
+        if (spec) Object.assign(vals, this.resolveSpec(fid, spec));
+        for (const kind of ['intensity', 'position', 'colour', 'beam']) { const fx = this.progFx.get(fid + '|' + kind); if (fx) this.applyFx(fx, vals, inf, (t - fx.t0) / 1000); }
+        // vals = what you're programming (shown on the plot); outVals = what goes to the rig
+        const outVals = stageVals || vals;
+        const dimPreview = F.clamp01(vals.dimmer || 0) * this.gm * (this.blackout ? 0 : 1);
+        const dim = F.clamp01(outVals.dimmer || 0) * this.gm * (this.blackout ? 0 : 1);
+        const out = { ...outVals };
         if (inf.fix.invertPan && out.pan !== undefined) out.pan = 1 - out.pan;
         if (inf.fix.invertTilt && out.tilt !== undefined) out.tilt = 1 - out.tilt;
-        this.last.set(fid, { ...vals, _dim: dim });
+        this.last.set(fid, { ...vals, _dim: dimPreview });
         const b = buf(inf.uni);
         for (const [a, list] of Object.entries(inf.params)) {
           let v = a === 'dimmer' ? dim : F.clamp01(out[a] ?? inf.def[a] ?? 0);
