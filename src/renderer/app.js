@@ -9,7 +9,8 @@ const TYPE_LABEL = { audio: 'AUDIO', video: 'VIDEO', osc: 'OSC', light: 'LIGHT',
 
 const state = {
   show: null, showPath: null, dirty: false, selectedId: null, playhead: 0, mode: 'edit',
-  settings: {}, missing: new Set(), durations: new Map(), collapsed: new Set(), oscIn: null, lastGo: 0
+  settings: {}, missing: new Set(), durations: new Map(), collapsed: new Set(), oscIn: null, lastGo: 0,
+  listId: 'main', playheads: {}, rev: 0, savedRev: 0, lastSaveAt: Date.now(), unplayable: new Map()
 };
 
 // ---------------- paths ----------------
@@ -49,9 +50,44 @@ const resolvePath = (file) => toAbs(file, state.showPath);
 function defaultShow() {
   return {
     format: 'showcue', version: 1, title: 'Untitled Show',
-    settings: { goGuard: 0.3, panicFade: 1.5, oscDestinations: [{ id: 'hog', name: 'Hog 4 PC', host: '192.168.1.100', port: 7001 }] },
-    cues: []
+    settings: { goGuard: 0.3, panicFade: 1.5, oscDestinations: [{ id: 'lx', name: 'Lighting console', host: '', port: 7001 }] },
+    lists: [{ id: 'main', name: 'Main', cues: [] }]
   };
+}
+
+// ---------------- cue lists ----------------
+// A show has one or more cue lists, each with its own standby cue. state.show.cues always
+// means the list on screen (a non-saved getter), so the rest of the app works on that list.
+function ensureLists(show) {
+  if (!Array.isArray(show.lists) || !show.lists.length) show.lists = [{ id: 'main', name: 'Main', cues: Array.isArray(show.cues) ? show.cues : [] }];
+  for (const l of show.lists) { if (!Array.isArray(l.cues)) l.cues = []; if (!l.id) l.id = newId(); if (!l.name) l.name = 'List'; }
+  delete show.cues;
+  Object.defineProperty(show, 'cues', { configurable: true, enumerable: false, get() { return listIn(show).cues; }, set(v) { listIn(show).cues = v; } });
+  return show;
+}
+function listIn(show) { return show.lists.find((l) => l.id === state.listId) || show.lists[0]; }
+function activeList() { return listIn(state.show); }
+function listById(id) { return state.show.lists.find((l) => l.id === id) || null; }
+function findList(key) {
+  const k = String(key ?? '').trim().toLowerCase();
+  return state.show.lists.find((l) => l.id === key || l.name.trim().toLowerCase() === k) || (/^\d+$/.test(k) ? state.show.lists[Number(k) - 1] : null) || null;
+}
+function listOfCue(cueOrId) {
+  const id = cueOrId && cueOrId.id ? cueOrId.id : cueOrId;
+  for (const l of state.show.lists) { let hit = false; walk(l.cues, (c) => { if (c.id === id) hit = true; }); if (hit) return l; }
+  return null;
+}
+function playheadOf(l) { return l === activeList() ? state.playhead : Math.min(state.playheads[l.id] || 0, l.cues.length); }
+function switchList(id, opts = {}) {
+  if (!listById(id)) return;
+  if (id !== activeList().id) {
+    state.playheads[activeList().id] = state.playhead;
+    state.listId = id;
+    state.playhead = Math.min(state.playheads[id] || 0, activeList().cues.length);
+  }
+  if (!opts.keepSelection) { const c = activeList().cues[state.playhead] || activeList().cues[0]; state.selectedId = c ? c.id : null; }
+  renderListTabs();
+  renderAll();
 }
 function makeCue(type, extra = {}) {
   const base = { id: newId(), number: '', name: '', type, preWait: 0, continueMode: 'none', notes: '', color: '', disabled: false };
@@ -73,15 +109,18 @@ function walk(cues, fn, parent = null) {
 }
 function findCue(id) {
   let r = null;
-  walk(state.show.cues, (c, parent, list, index) => { if (c.id === id) r = { cue: c, parent, list, index }; });
+  for (const L of state.show.lists) {
+    walk(L.cues, (c, parent, list, index) => { if (!r && c.id === id) r = { cue: c, parent, list, index, owner: L }; });
+    if (r) break;
+  }
   return r;
 }
-function allCues() { const out = []; walk(state.show.cues, (c) => out.push(c)); return out; }
-function mapFiles(cues, fn) { walk(cues, (c) => { if (c.file !== undefined) fn(c); }); }
+function allCues() { const out = []; for (const L of state.show.lists) walk(L.cues, (c) => out.push(c)); return out; }
+function mapFiles(show, fn) { for (const L of show.lists || [{ cues: show.cues || [] }]) walk(L.cues || [], (c) => { if (c.file !== undefined) fn(c); }); }
 
 function serialize() {
   const data = JSON.parse(JSON.stringify(state.show));
-  mapFiles(data.cues, (c) => {
+  mapFiles(data, (c) => {
     if (!c.file) { delete c.fileAbs; return; }
     const abs = resolvePath(c.file);
     c.fileAbs = abs;
@@ -89,36 +128,54 @@ function serialize() {
   });
   return data;
 }
+// A copy of the show with every media path absolute (for bundles and templates).
+function serializeAbs() {
+  const data = JSON.parse(JSON.stringify(state.show));
+  mapFiles(data, (c) => { delete c.fileAbs; if (c.file) c.file = resolvePath(c.file); });
+  return data;
+}
 
-async function loadShow(data, path) {
+async function loadShow(data, path, opts = {}) {
   if (!data || data.format !== 'showcue') { alert('That file is not a ShowCue show.'); return; }
-  engine.stopAll(0);
+  if (!opts.keepRunning) engine.stopAll(0);
   const show = { ...defaultShow(), ...data, settings: { ...defaultShow().settings, ...(data.settings || {}) } };
+  if (!Array.isArray(data.lists)) show.lists = [{ id: 'main', name: 'Main', cues: Array.isArray(data.cues) ? data.cues : [] }];
+  state.listId = show.lists[0] && show.lists[0].id || 'main';
+  state.playheads = {};
+  ensureLists(show);
   // make every media path absolute in memory; fall back to the absolute path saved last time
   const list = [];
-  mapFiles(show.cues, (c) => { if (c.file) list.push(c); });
+  mapFiles(show, (c) => { if (c.file) list.push(c); });
   const rel = list.map((c) => toAbs(c.file, path));
   const okRel = await window.api.exists(rel);
   const abs = list.map((c) => c.fileAbs || '');
   const okAbs = await window.api.exists(abs);
   list.forEach((c, i) => { c.file = okRel[i] || !okAbs[i] ? rel[i] : abs[i]; delete c.fileAbs; });
   LightingEngine.ensureLighting(show);
+  const prevPath = state.showPath, wasDirty = state.dirty;
   state.show = show; state.showPath = path; state.dirty = false; state.playhead = 0;
+  state.rev++; state.savedRev = state.rev; state.lastSaveAt = Date.now();
+  if (wasDirty && prevPath !== path && !opts.keepRecovery) window.api.recoveryClear(prevPath);
   lighting.progClear(); lighting.stage.clear(); lighting.stageFx.clear();
   lighting.rebuild();
   applyAudioMap();
   state.selectedId = show.cues[0] ? show.cues[0].id : null;
   state.durations.clear();
-  state.collapsed = new Set(show.cues.filter((c) => c.type === 'group').map((c) => c.id));
+  state.collapsed = new Set(allCues().filter((c) => c.type === 'group').map((c) => c.id));
+  state.unplayable.clear();
   window.api.setDirty(false);
   resetHistory();
+  renderListTabs();
   renderAll();
   refreshMedia();
+  if (window.LinkCtl) LinkCtl.showChanged();
   log(`Opened ${path ? baseName(path) : 'new show'}`);
 }
 
 function markDirty() {
+  state.rev++;
   if (!state.dirty) { state.dirty = true; window.api.setDirty(true); }
+  if (window.LinkCtl) LinkCtl.showChanged();
   updateTitle();
   scheduleMediaRefresh();
   scheduleSnapshot();
@@ -140,13 +197,16 @@ function scheduleSnapshot() { clearTimeout(undoHist.timer); undoHist.timer = set
 function resetHistory() { undoHist.list = [JSON.stringify(state.show)]; undoHist.index = 0; }
 function restoreSnapshot(i) {
   undoHist.index = i;
-  state.show = JSON.parse(undoHist.list[i]);
+  state.show = ensureLists(JSON.parse(undoHist.list[i]));
+  if (!listById(state.listId)) state.listId = state.show.lists[0].id;
+  state.rev++;
+  if (window.LinkCtl) LinkCtl.showChanged();
   LightingEngine.ensureLighting(state.show);
   lighting.rebuild();
   if (state.selectedId && !findCue(state.selectedId)) state.selectedId = state.show.cues[0] ? state.show.cues[0].id : null;
   state.playhead = Math.min(state.playhead, state.show.cues.length);
   if (!state.dirty) { state.dirty = true; window.api.setDirty(true); }
-  updateTitle(); renderAll(); scheduleMediaRefresh();
+  updateTitle(); renderListTabs(); renderAll(); scheduleMediaRefresh();
 }
 function undo() {
   if (undoHist.timer) snapshotNow();
@@ -162,22 +222,39 @@ function updateTitle() {
   window.api.setTitle(`ShowCue – ${name}${state.dirty ? ' (edited)' : ''}`);
 }
 
-async function save(saveAs) {
-  let target = state.showPath;
-  if (!target || saveAs) {
-    const r = await window.api.saveShow({ filePath: state.showPath || (state.show.title || 'Show') + '.showcue', data: serialize(), saveAs: true });
-    if (!r) return false;
-    // re-save with paths relative to the new location
-    state._savingTo = r.path;
-    await window.api.saveShow({ filePath: r.path, data: serialize() });
-    state._savingTo = null;
-    state.showPath = r.path;
-  } else {
-    await window.api.saveShow({ filePath: target, data: serialize() });
-  }
-  state.dirty = false; window.api.setDirty(false); updateTitle();
-  log(`Saved ${baseName(state.showPath)}`);
-  return true;
+async function save(saveAs, opts = {}) {
+  if (state._saving) return false;
+  state._saving = true;
+  try {
+    const rev = state.rev;
+    const target = state.showPath;
+    let r;
+    if (!target || saveAs) {
+      r = await window.api.saveShow({ filePath: state.showPath || (state.show.title || 'Show') + '.showcue', data: serialize(), saveAs: true, prevPath: state.showPath });
+      if (!r) return false;
+      if (!r.error) {
+        // re-save with paths relative to the new location
+        state._savingTo = r.path;
+        const r2 = await window.api.saveShow({ filePath: r.path, data: serialize(), prevPath: state.showPath });
+        state._savingTo = null;
+        if (r2 && r2.error) r = r2;
+        else state.showPath = r.path;
+      }
+    } else {
+      r = await window.api.saveShow({ filePath: target, data: serialize(), auto: !!opts.auto });
+    }
+    if (!r || r.error) {
+      log(`SAVE FAILED: ${r ? r.error : 'unknown error'}`, 'err');
+      if (!opts.auto) alert(`The show could not be saved:\n${r ? r.error : 'unknown error'}\n\nTry File › Save As… to another place.`);
+      return false;
+    }
+    state.lastSaveAt = Date.now();
+    state.savedRev = rev;
+    if (state.rev === rev) { state.dirty = false; window.api.setDirty(false); }
+    updateTitle();
+    log(`${opts.auto ? 'Autosaved' : 'Saved'} ${baseName(state.showPath)}`);
+    return true;
+  } finally { state._saving = false; state._savingTo = null; }
 }
 
 // ---------------- engine host ----------------
@@ -185,6 +262,7 @@ const lighting = new LightingEngine.Lighting({ getShow: () => state.show });
 const engine = new Engine({
   lighting,
   getCues: () => state.show.cues,
+  listOf: (cue) => (listOfCue(cue) || activeList()).cues,
   audioRoute,
   resolvePath,
   destination: (id) => { const d = state.show.settings.oscDestinations || []; return d.find((x) => x.id === id) || d[0] || null; },
@@ -252,10 +330,15 @@ window.api.onOutputEvent((ev) => { if (ev.type === 'ready') { const w = outputWa
 window.api.onOutputClosed(async () => { state.outputsOpen = await window.api.openOutputs(); renderPills(); });
 
 // ---------------- logging ----------------
+const logBuf = [];
+setInterval(() => { if (logBuf.length) window.api.logLines(logBuf.splice(0)); }, 1000);
+window.addEventListener('error', (e) => log(`Program error: ${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})`, 'err'));
+window.addEventListener('unhandledrejection', (e) => log(`Program error: ${e.reason && e.reason.message || e.reason}`, 'err'));
 function log(msg, cls = '') {
   const el = $('#log');
   const d = new Date();
   console.log('[log] ' + msg);
+  logBuf.push((cls === 'err' ? '! ' : '  ') + msg);
   const line = document.createElement('div');
   line.className = cls;
   line.textContent = `${d.toTimeString().slice(0, 8)}  ${msg}`;
@@ -327,7 +410,66 @@ async function refreshMedia() {
     state.durations.set(p, d);
   }
   if (todo.length) { renderList(); if (selected()) renderInspectorDurations(); }
+  MediaCheck.checkCues();
 }
+
+// ---------------- cue list tabs ----------------
+function renderListTabs() {
+  const box = $('#listTabs');
+  if (!box || !state.show) return;
+  const running = new Set();
+  for (const i of engine.instances) if (i.live && !i.parent) { const L = listOfCue(i.cue.id); if (L) running.add(L.id); }
+  const many = state.show.lists.length > 1;
+  const html = state.show.lists.map((l, n) => {
+    const ph = l.cues[playheadOf(l)];
+    return `<div class="ltab ${l === activeList() ? 'on' : ''}" data-list="${esc(l.id)}" title="${n < 9 ? 'Cmd/Ctrl+' + (n + 1) : ''}${ph ? ' · standby ' + esc(ph.number || ph.name) : ''}">
+      ${running.has(l.id) ? '<span class="ldot"></span>' : ''}<span class="lname">${esc(l.name)}</span>${many && l !== activeList() && ph ? `<span class="lsb">${esc(ph.number || '')}</span>` : ''}
+      ${many && l === activeList() ? '<span class="lx edit-only" title="Delete this list">✕</span>' : ''}</div>`;
+  }).join('') + '<div class="ltab ladd edit-only" title="New cue list">+ List</div>';
+  if (box._html !== html) { box.innerHTML = html; box._html = html; }
+}
+function addList() {
+  if (state.mode === 'show') return;
+  const L = { id: newId(), name: `List ${state.show.lists.length + 1}`, cues: [] };
+  state.show.lists.push(L);
+  markDirty();
+  switchList(L.id);
+  renameList(L);
+}
+function renameList(L) {
+  openModal(`<h2>Cue list name</h2><div class="field"><input id="lnName" value="${esc(L.name)}"></div>
+    <div class="help">Each list has its own standby cue. GO runs the list on screen; Companion can GO any list with <code>/list/${esc(L.name)}/go</code>. Useful for things like haze, house lights or walk-in music that sit outside the running order.</div>
+    <div class="modal-actions"><button class="primary" id="lnOk">OK</button></div>`, (root) => {
+    const inp = $('#lnName', root); inp.focus(); inp.select();
+    const ok = () => { L.name = inp.value.trim() || L.name; markDirty(); closeModal(); renderListTabs(); };
+    $('#lnOk', root).onclick = ok;
+    inp.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
+  });
+}
+function deleteList(L) {
+  if (state.show.lists.length < 2) return;
+  let n = 0; walk(L.cues, () => n++);
+  if (n && !confirm(`Delete the cue list “${L.name}” and its ${n} cue${n === 1 ? '' : 's'}?`)) return;
+  state.show.lists.splice(state.show.lists.indexOf(L), 1);
+  delete state.playheads[L.id];
+  state.listId = state.show.lists[0].id;
+  state.playhead = Math.min(state.playheads[state.listId] || 0, activeList().cues.length);
+  markDirty();
+  switchList(state.listId);
+}
+$('#listTabs').addEventListener('click', (e) => {
+  const t = e.target.closest('.ltab');
+  if (!t) return;
+  if (t.classList.contains('ladd')) { addList(); return; }
+  const L = listById(t.dataset.list);
+  if (!L) return;
+  if (e.target.classList.contains('lx')) { deleteList(L); return; }
+  switchList(L.id);
+});
+$('#listTabs').addEventListener('dblclick', (e) => {
+  const t = e.target.closest('.ltab[data-list]');
+  if (t && state.mode === 'edit') renameList(listById(t.dataset.list));
+});
 
 // ---------------- rendering ----------------
 function renderAll() { updateTitle(); renderList(); renderInspector(); renderPills(); prepareAround(); if (window.Timeline) Timeline.setOwnerFromSelection(); }
@@ -356,7 +498,7 @@ function renderList() {
       <td class="tnum">${esc(c.number)}</td>
       <td><span class="ttype t-${c.type}">${TYPE_LABEL[c.type] || c.type}</span></td>
       <td class="c-name-cell">${twist}${color}${esc(c.name)}${c.manualOnly ? '<span class="btn-badge" title="Button only – GO skips it">BUTTON</span>' : ''}${c.notes ? ' <span style="color:#f59e0b">✱</span>' : ''}</td>
-      <td class="c-target-cell" title="${esc(targetText(c))}">${state.missing.has(c.id) ? '⚠ ' : ''}${esc(targetText(c))}</td>
+      <td class="c-target-cell" title="${esc(cueProblem(c) || targetText(c))}">${state.missing.has(c.id) ? '⚠ ' : cueProblem(c) ? '<span class="cantplay">⚠ can’t play</span> ' : ''}${esc(targetText(c))}</td>
       <td>${pre}</td>
       <td>${fmt(cueDuration(c))}</td>
       <td>${cont}</td></tr>`;
@@ -371,9 +513,15 @@ function scheduleRowState() {
   rowStateTimer = setTimeout(() => {
     rowStateTimer = null;
     for (const tr of document.querySelectorAll('#cueBody tr[data-id]')) tr.classList.toggle('running', engine.isRunning(tr.dataset.id));
+    renderListTabs();
   }, 50);
 }
 
+function cueProblem(c) {
+  if (!c.file || c.playlist || state.missing.has(c.id)) return '';
+  const u = state.unplayable.get(resolvePath(c.file));
+  return u ? `ShowCue can’t play this file (${u}). Use File › Check & Convert Media…` : '';
+}
 function renderStandby() {
   const c = state.show.cues[state.playhead];
   $('#standbyName').textContent = c ? `${c.number ? c.number + '  ' : ''}${c.name}` : '— end of list —';
@@ -403,6 +551,11 @@ function renderPills() {
   const pm = $('#pillMissing');
   pm.textContent = `${state.missing.size} missing file${state.missing.size === 1 ? '' : 's'}`;
   pm.classList.toggle('hidden', state.missing.size === 0);
+  const pu = $('#pillUnplayable');
+  const nu = allCues().filter((c) => cueProblem(c)).length;
+  pu.textContent = `${nu} can’t play`;
+  pu.classList.toggle('hidden', nu === 0);
+  if (window.LinkCtl) LinkCtl.renderPill();
 }
 
 // ---------------- active cues panel ----------------
@@ -443,16 +596,22 @@ function renderActive() {
 setInterval(renderActive, 100);
 setInterval(async () => { state.dmx = await window.api.dmxStatus(); renderPills(); }, 2000);
 $('#pillDmx').onclick = () => openSettings();
+$('#pillUnplayable').onclick = () => MediaCheck.open();
+$('#pillCheck').onclick = () => Preshow.open();
+// tell the main process whether a show is running (it asks before quitting)
+setInterval(() => window.api.setAppState({ mode: state.mode, running: engine.instances.some((i) => i.live && !i.parent && i.cue.type !== 'osc'), showPath: state.showPath }), 1000);
 $('#activeList').addEventListener('click', (e) => {
   const id = e.target.dataset.stop;
   if (!id) return;
   const inst = engine.instances.find((i) => i.id === id);
-  if (inst) { inst.cancelled = true; inst.stop(inst.kind === 'audio' || inst.kind === 'video' ? 1 : 0); }
+  if (inst) stopCueUser(inst.cue.id, inst.kind === 'audio' || inst.kind === 'video' ? 1 : 0);
 });
 
 // ---------------- selection & playhead ----------------
 function selected() { return state.selectedId ? findCue(state.selectedId) : null; }
 function select(id, opts = {}) {
+  const f0 = id && findCue(id);
+  if (f0 && f0.owner && f0.owner !== activeList()) { state.playheads[activeList().id] = state.playhead; state.listId = f0.owner.id; state.playhead = Math.min(state.playheads[f0.owner.id] || 0, f0.owner.cues.length); renderListTabs(); }
   state.selectedId = id;
   const f = id && findCue(id);
   if (f && f.parent) state.collapsed.delete(f.parent.id);
@@ -466,15 +625,35 @@ function select(id, opts = {}) {
   const tr = document.querySelector(`#cueBody tr[data-id="${id}"]`);
   if (tr) tr.scrollIntoView({ block: 'nearest' });
 }
-function setPlayhead(idx) {
-  const n = state.show.cues.length;
+function setPlayhead(idx, opts = {}) {
+  const cues = state.show.cues;
+  const n = cues.length;
+  const old = state.playhead, oldSel = state.selectedId;
   state.playhead = Math.max(0, Math.min(n, idx));
-  const c = state.show.cues[state.playhead];
+  const c = cues[state.playhead];
   state.selectedId = c ? c.id : state.selectedId;
-  renderList(); renderInspector(); prepareAround();
-  if (state.mode === 'edit') Timeline.setOwnerFromSelection();
+  if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'playhead', listId: activeList().id, idx: state.playhead });
+  // only touch the rows that changed – GO must stay quick on long lists
+  if (!updatePlayheadRows(old, oldSel)) renderList(); else renderStandby();
+  if (state.mode === 'edit') { renderInspector(); Timeline.setOwnerFromSelection(); }
+  prepareAround();
+  renderListTabs();
   const tr = c && document.querySelector(`#cueBody tr[data-id="${c.id}"]`);
   if (tr) tr.scrollIntoView({ block: 'nearest' });
+}
+function updatePlayheadRows(old, oldSel) {
+  const body = $('#cueBody');
+  if (!body.querySelector('tr[data-id]')) return false;
+  const row = (id) => id && body.querySelector(`tr[data-id="${id}"]`);
+  const cues = state.show.cues;
+  const was = row(cues[old] && cues[old].id), now = row(cues[state.playhead] && cues[state.playhead].id);
+  if ((cues[old] && !was) || (cues[state.playhead] && !now)) return false;
+  if (was) { was.classList.remove('playhead'); was.firstElementChild.textContent = ''; }
+  if (now) { now.classList.add('playhead'); now.firstElementChild.textContent = '▶'; }
+  const s1 = row(oldSel), s2 = row(state.selectedId);
+  if (s1) s1.classList.remove('selected');
+  if (s2) s2.classList.add('selected');
+  return true;
 }
 function prepareAround() {
   const cues = state.show.cues;
@@ -490,43 +669,83 @@ function moveSelection(delta) {
 }
 
 // ---------------- GO ----------------
-function go() {
+// While a backup is linked to a running main, it follows the main and ignores its own controls.
+function controlBlocked(what) {
+  if (window.LinkCtl && LinkCtl.blocksLocal()) { log(`${what} ignored – following the main machine (Take over to control this one)`, 'err'); return true; }
+  return false;
+}
+// Every cue fired or stopped by the operator goes through these, so the backup can mirror it.
+function fireCue(cue, opts = {}) {
+  const inst = engine.fire(cue);
+  if (inst && !opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'fire', cueId: cue.id });
+  return inst;
+}
+function stopCueUser(cueId, fade, opts = {}) {
+  engine.stopCue(cueId, fade);
+  if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'stopCue', cueId, fade });
+}
+function setPausedAll(v, opts = {}) {
+  if (!!engine.paused !== !!v) engine.togglePause();
+  if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'pause', paused: !!v });
+  log(engine.paused ? 'Paused all' : 'Resumed all');
+}
+function togglePauseAll() { if (!controlBlocked('Pause')) setPausedAll(!engine.paused); }
+
+function go(opts = {}) {
+  if (!opts.fromLink && controlBlocked('GO')) return;
   const now = performance.now();
   const guard = (Number(state.show.settings.goGuard) || 0) * 1000;
-  if (now - state.lastGo < guard) { log('GO ignored (double-press guard)'); return; }
+  if (!opts.noGuard && now - state.lastGo < guard) { log('GO ignored (double-press guard)'); return; }
   state.lastGo = now;
-  const cues = state.show.cues;
-  let i = state.playhead;
+  const L = (opts.listId && listById(opts.listId)) || activeList();
+  const isActive = L === activeList();
+  const cues = L.cues;
+  let i = playheadOf(L);
   while (i < cues.length && (cues[i].disabled || cues[i].manualOnly)) i++;
-  if (i >= cues.length) { log('GO: end of cue list'); return; }
+  if (i >= cues.length) { log(`GO: end of ${state.show.lists.length > 1 ? L.name + ' list' : 'cue list'}`); return; }
   const cue = cues[i];
-  engine.fire(cue);
-  log(`GO ${cue.number || ''} ${cue.name}`, 'in');
+  try { fireCue(cue); } catch (e) { log(`GO ${cue.number || ''} failed: ${e.message}`, 'err'); }
+  log(`GO ${cue.number || ''} ${cue.name}${isActive ? '' : ' (' + L.name + ')'}`, 'in');
   // move the playhead past any cues this one will trigger automatically
   let next = i + 1;
   while (next < cues.length && (cues[next - 1].continueMode !== 'none' || cues[next].disabled || cues[next].manualOnly)) next++;
-  setPlayhead(next);
+  if (isActive) setPlayhead(next);
+  else { state.playheads[L.id] = next; if (window.LinkCtl) LinkCtl.emit({ type: 'playhead', listId: L.id, idx: next }); renderListTabs(); }
   const b = $('#btnGo'); b.classList.add('flash'); setTimeout(() => b.classList.remove('flash'), 150);
 }
 function fireByNumber(num, moveAndGo) {
   const t = String(num).trim().toLowerCase();
-  const idx = state.show.cues.findIndex((c) => String(c.number).trim().toLowerCase() === t);
-  if (idx >= 0) {
-    if (moveAndGo) { state.lastGo = 0; setPlayhead(idx); go(); } else { engine.fire(state.show.cues[idx]); log(`Start ${num}`, 'in'); }
+  const isNum = (c) => String(c.number).trim().toLowerCase() === t;
+  // top-level cues: the list on screen first, then the other lists
+  for (const L of [activeList(), ...state.show.lists.filter((l) => l !== activeList())]) {
+    const idx = L.cues.findIndex(isNum);
+    if (idx < 0) continue;
+    if (moveAndGo) {
+      if (L === activeList()) setPlayhead(idx);
+      else state.playheads[L.id] = idx;
+      go({ listId: L.id, noGuard: true });
+    } else { fireCue(L.cues[idx]); log(`Start ${num}`, 'in'); }
     return true;
   }
-  const f = allCues().find((c) => String(c.number).trim().toLowerCase() === t);
-  if (f) { engine.fire(f); log(`Start ${num}`, 'in'); return true; }
+  const f = allCues().find(isNum);
+  if (f) { fireCue(f); log(`Start ${num}`, 'in'); return true; }
   log(`No cue numbered ${num}`, 'err');
   return false;
 }
-function panic() { engine.panic(Number(state.show.settings.panicFade) || 1.5); }
-function stopAll() { engine.stopAll(0); log('Stop all', 'err'); }
+function panic(opts = {}) {
+  const fade = Number(state.show.settings.panicFade) || 1.5;
+  engine.panic(fade);
+  if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'panic', fade });
+}
+function stopAll(opts = {}) {
+  engine.stopAll(0); log('Stop all', 'err');
+  if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'stopAll' });
+}
 
-$('#btnGo').onclick = go;
-$('#btnPanic').onclick = panic;
-$('#btnStop').onclick = stopAll;
-$('#btnPause').onclick = () => log(engine.togglePause() ? 'Paused all' : 'Resumed all');
+$('#btnGo').onclick = () => go();
+$('#btnPanic').onclick = () => panic();
+$('#btnStop').onclick = () => stopAll();
+$('#btnPause').onclick = togglePauseAll;
 
 // ---------------- list interaction ----------------
 $('#cueBody').addEventListener('click', (e) => {
@@ -575,6 +794,7 @@ async function pickFile(cue) {
 }
 function setCueFile(cue, path) {
   cue.file = path;
+  MediaCheck.checkFiles([path], { prompt: true });
   if (!cue.name || ['Audio', 'Video'].includes(cue.name)) cue.name = baseName(path).replace(/\.[^.]+$/, '');
   markDirty(); refreshMedia(); renderList(); renderInspector();
 }
@@ -636,6 +856,7 @@ wrap.addEventListener('drop', (e) => {
     else insertCue(cue);
   }
   markDirty(); refreshMedia(); renderAll();
+  MediaCheck.checkFiles(files, { prompt: true });
 });
 
 // ---------------- inspector ----------------
@@ -725,9 +946,14 @@ function renderInspector() {
   });
   ins.appendChild(field('Colour', sw));
   ins.appendChild(bindInput(c, 'disabled', { type: 'checkbox', label: 'Disabled (skip this cue)' }));
+  if (!inGroup && state.show.lists.length > 1) {
+    const mv = el(`<select><option value="">Move to another cue list…</option>${state.show.lists.filter((l) => l !== activeList()).map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select>`);
+    mv.onchange = () => { const L = listById(mv.value); if (!L) return; sel.list.splice(sel.index, 1); L.cues.push(c); state.playhead = Math.min(state.playhead, state.show.cues.length); markDirty(); log(`Moved ${c.number || c.name} to ${L.name}`); select(c.id); };
+    ins.appendChild(field('Cue list', mv));
+  }
   const br = el('<div class="btnrow"></div>');
-  const test = el('<button>▶ Fire this cue now</button>'); test.onclick = () => { engine.fire(c); log(`Test fire ${c.number || ''} ${c.name}`, 'in'); };
-  const stopB = el('<button>■ Stop it</button>'); stopB.onclick = () => engine.stopCue(c.id, 0.5);
+  const test = el('<button>▶ Fire this cue now</button>'); test.onclick = () => { fireCue(c); log(`Test fire ${c.number || ''} ${c.name}`, 'in'); };
+  const stopB = el('<button>■ Stop it</button>'); stopB.onclick = () => stopCueUser(c.id, 0.5);
   br.append(test, stopB);
   ins.appendChild(br);
 }
@@ -897,23 +1123,25 @@ function liveByNumber(num) {
   const t = String(num || '').trim().toLowerCase();
   return engine.instances.filter((i) => i.live && String(i.cue.number || '').trim().toLowerCase() === t);
 }
-function runAction(a) {
+function runAction(a, opts = {}) {
   const fade = Number(a.fade) || 0;
+  const mirror = (ev) => { if (!opts.fromLink && window.LinkCtl) LinkCtl.emit(ev); };
   const stopKind = (T) => engine.instances.filter((i) => i.live && i instanceof T).forEach((i) => { i.cancelled = true; i.stop(fade); });
+  const stopNum = () => [...new Set(liveByNumber(a.cue).map((i) => i.cue.id))].forEach((id) => stopCueUser(id, fade, opts));
   switch (a.action) {
-    case 'go': go(); break;
+    case 'go': go(opts); break;
     case 'cue-start': fireByNumber(a.cue, false); break;
-    case 'cue-stop': liveByNumber(a.cue).forEach((i) => { i.cancelled = true; i.stop(fade); }); break;
-    case 'cue-toggle': { const live = liveByNumber(a.cue); if (live.length) live.forEach((i) => { i.cancelled = true; i.stop(fade); }); else fireByNumber(a.cue, false); break; }
-    case 'playhead-next': setPlayhead(state.playhead + 1); break;
-    case 'playhead-prev': setPlayhead(state.playhead - 1); break;
-    case 'clear-audio': stopKind(AudioInstance); log('Cleared audio'); break;
-    case 'clear-video': stopKind(VideoInstance); window.api.outputCmd({ op: 'stopAll', fade }); log('Cleared video & slides'); break;
-    case 'clear-all': stopKind(AudioInstance); stopKind(VideoInstance); window.api.outputCmd({ op: 'stopAll', fade }); log('Cleared audio and video'); break;
-    case 'pause': log(engine.togglePause() ? 'Paused all' : 'Resumed all'); break;
-    case 'panic': panic(); break;
-    case 'blackout': lighting.blackout = !lighting.blackout; log(lighting.blackout ? 'Lights: BLACKOUT' : 'Lights: blackout off', 'err'); break;
-    case 'release-lights': lighting.releaseAll(fade); log('Lights released'); break;
+    case 'cue-stop': stopNum(); break;
+    case 'cue-toggle': if (liveByNumber(a.cue).length) stopNum(); else fireByNumber(a.cue, false); break;
+    case 'playhead-next': setPlayhead(state.playhead + 1, opts); break;
+    case 'playhead-prev': setPlayhead(state.playhead - 1, opts); break;
+    case 'clear-audio': stopKind(AudioInstance); log('Cleared audio'); mirror({ type: 'action', action: 'clear-audio', fade }); break;
+    case 'clear-video': stopKind(VideoInstance); window.api.outputCmd({ op: 'stopAll', fade }); log('Cleared video & slides'); mirror({ type: 'action', action: 'clear-video', fade }); break;
+    case 'clear-all': stopKind(AudioInstance); stopKind(VideoInstance); window.api.outputCmd({ op: 'stopAll', fade }); log('Cleared audio and video'); mirror({ type: 'action', action: 'clear-all', fade }); break;
+    case 'pause': setPausedAll(!engine.paused, opts); break;
+    case 'panic': panic(opts); break;
+    case 'blackout': lighting.blackout = a.value !== undefined ? !!a.value : !lighting.blackout; log(lighting.blackout ? 'Lights: BLACKOUT' : 'Lights: blackout off', 'err'); mirror({ type: 'action', action: 'blackout', value: lighting.blackout }); break;
+    case 'release-lights': lighting.releaseAll(fade); log('Lights released'); mirror({ type: 'action', action: 'release-lights', fade }); break;
     case 'dmx-toggle': applySettings({ dmxEnabled: !state.settings.dmxEnabled }); break;
   }
 }
@@ -940,7 +1168,12 @@ function pushButtons(force) {
 }
 setInterval(() => pushButtons(false), 300);
 window.api.onButtonsHello(() => pushButtons(true));
-window.api.onButtonsPress((i) => { const b = showButtons().items[i]; if (b) { log(`Button: ${b.label}`, 'in'); runAction(b); setTimeout(() => pushButtons(true), 50); } });
+window.api.onButtonsPress((i) => {
+  const b = showButtons().items[i];
+  if (!b) return;
+  if (!['panic'].includes(b.action) && controlBlocked(`Button ${b.label}`)) return;
+  log(`Button: ${b.label}`, 'in'); runAction(b); setTimeout(() => pushButtons(true), 50);
+});
 const STARTER_BUTTONS = [
   { label: 'GO', color: '#15803d', action: 'go' },
   { label: 'Clear audio', color: '#1e3a8a', action: 'clear-audio', fade: 2 },
@@ -1010,7 +1243,7 @@ async function openSettings() {
     <div class="field"><label>Audio outputs (names belong to the show; the device and channels are set on each computer)</label><div id="setAudioOuts"></div><button id="setAudioAdd">+ Add output</button>
     <div class="help">Each audio or video cue picks one of these. E.g. <i>Main</i> → TF USB 1–2, <i>Video sound</i> → 3–4, <i>MC sting</i> → 5 (mono). Channel pairs beyond 1–2 need a multichannel interface.</div></div>
     <div class="field"><label>Video / slide screens (video cues choose which of these they go to)</label><div id="setScreens"></div></div>
-    <div class="check"><input type="checkbox" id="setBackup" ${s.backupMode ? 'checked' : ''}><label for="setBackup"><b>Backup machine</b> – play audio and video but never send OSC (so the Hog only gets cues from the main machine)</label></div>
+    <div id="setLink"></div>
     <div class="row2">
       <div class="field"><label>OSC in port (Companion → ShowCue)</label><input id="setOscPort" type="number" value="${s.oscInPort}"></div>
       <div class="field"><label>&nbsp;</label><div class="check"><input type="checkbox" id="setOscOn" ${s.oscInEnabled ? 'checked' : ''}><label for="setOscOn">Listen for OSC commands</label></div></div>
@@ -1025,8 +1258,17 @@ async function openSettings() {
     <div class="field"><label>OSC destinations (name · IP address · port)</label><div id="destList"></div><button id="destAdd">+ Add destination</button>
       <div class="help">Hog 4 PC: turn on OSC input in Setup › Network (or Control Panel › Network), set the port (7001 here), and put the Hog PC’s IP address above.</div></div>
     <div id="setLighting"></div>
+    <h4>Show files</h4>
+    <div class="row2">
+      <div class="field"><label>Autosave the show file every (minutes, 0 = off)</label><input id="setAutosave" type="number" min="0" step="1" value="${Number(s.autosaveMinutes ?? 1)}"></div>
+      <div class="help" style="align-self:end">Unsaved changes are also kept every 15 s for crash recovery, and every save keeps the previous version in a <i>ShowCue Backups</i> folder next to the show (File › Restore from Backup…). Autosave waits while cues are running or in Show mode.</div>
+    </div>
+    <div id="setFeedback"></div>
     <div class="modal-actions"><button class="primary" id="setDone">Done</button></div>`, (root) => {
     LightUI.settingsSection($('#setLighting', root));
+    LinkCtl.settingsSection($('#setLink', root));
+    Feedback.settingsSection($('#setFeedback', root));
+    $('#setAutosave', root).onchange = (e) => applySettings({ autosaveMinutes: Math.max(0, Number(e.target.value) || 0) });
     const renderDests = () => {
       const dl = $('#destList', root);
       dl.innerHTML = '';
@@ -1096,7 +1338,6 @@ async function openSettings() {
       idB.onclick = async () => { await ensureOutput([n]); window.api.outputCmd({ op: 'ident', on: true, screen: n, names: outs.map((x) => x.name) }); setTimeout(() => window.api.outputCmd({ op: 'ident', on: false, screen: n }), 4000); };
       sc.appendChild(row);
     });
-    $('#setBackup', root).onchange = (e) => applySettings({ backupMode: e.target.checked });
     $('#setOscPort', root).onchange = (e) => applySettings({ oscInPort: Number(e.target.value) || 53000 });
     $('#setOscOn', root).onchange = (e) => applySettings({ oscInEnabled: e.target.checked });
     $('#setTitle', root).oninput = (e) => { state.show.title = e.target.value; markDirty(); };
@@ -1110,7 +1351,9 @@ async function openSettings() {
 async function applySettings(patch) {
   state.settings = await window.api.setSettings(patch);
   if ('audioMap' in patch || 'audioDeviceId' in patch) { applyAudioMap(); window.api.outputCmd({ op: 'sink', sinkId: state.settings.audioDeviceId }); log('Audio outputs updated'); }
-  if ('backupMode' in patch) log(state.settings.backupMode ? 'Backup mode ON – OSC will not be sent' : 'Backup mode off – OSC will be sent', 'err');
+  if ('backupMode' in patch) log(state.settings.backupMode ? 'Backup mode ON – OSC and DMX will not be sent' : 'Backup mode off – this machine sends OSC and DMX', 'err');
+  if (['backupMode', 'linkPeers', 'linkPort'].some((k) => k in patch) && window.LinkCtl) LinkCtl.configure();
+  if ('feedback' in patch && window.Feedback) Feedback.refreshAll();
   renderPills();
 }
 
@@ -1129,6 +1372,8 @@ function oscHelp() {
     <tr><td><code>/cue/B06/start</code></td><td>Fire cue B06 without moving the standby</td></tr>
     <tr><td><code>/cue/B06/stop</code></td><td>Stop cue B06</td></tr>
     <tr><td><code>/button/3</code></td><td>Press button 3 of the button panel</td></tr>
+    <tr><td><code>/list/Haze/go</code> · <code>/list/2/go</code></td><td>GO the standby cue of another cue list (by name or number)</td></tr>
+    <tr><td><code>/list/Haze/select</code> · <code>/list/Haze/stop</code> · <code>/list/Haze/playhead/next</code></td><td>Show that list · stop its cues · move its standby</td></tr>
     <tr><td><code>/action/clear-audio</code> · <code>/action/clear-video</code> · <code>/action/clear-all</code></td><td>Clear audio, video & slides, or both (optional fade in seconds as an argument)</td></tr>
     <tr><td><code>/action/blackout</code> (toggle) · <code>/action/blackout/on</code> · <code>/action/blackout/off</code></td><td>Lighting blackout</td></tr>
     <tr><td><code>/action/release-lights</code> · <code>/action/dmx/on</code> · <code>/action/dmx/off</code></td><td>Release lighting to defaults; DMX output on/off</td></tr>
@@ -1199,6 +1444,7 @@ function setMode(m) {
   document.body.classList.toggle('mode-show', m === 'show');
   document.body.classList.toggle('mode-edit', m === 'edit');
   $('#btnMode').textContent = m === 'show' ? 'SHOW MODE' : 'Edit mode';
+  window.api.setAppState({ mode: m });
   renderList();
   if (m === 'edit') Timeline.setOwnerFromSelection();
   Timeline.requestDraw();
@@ -1211,36 +1457,47 @@ document.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
   const typing = ['input', 'textarea', 'select'].includes(tag) && e.target.type !== 'checkbox' && e.target.type !== 'range';
   const mod = e.metaKey || e.ctrlKey;
-  if (e.key === 'Escape') { if (modalOpen()) { closeModal(); return; } if (typing) { e.target.blur(); return; } e.preventDefault(); panic(); return; }
+  if (e.key === 'Escape') { if (modalOpen()) { if (!$('#modal').dataset.locked) closeModal(); return; } if (typing) { e.target.blur(); return; } e.preventDefault(); panic(); return; }
   if (modalOpen()) return;
   if (e.code === 'Space' && (!typing || state.mode === 'show')) { e.preventDefault(); if (!e.repeat) go(); return; }
   if (typing) return;
   if (mod && e.key === '.') { e.preventDefault(); stopAll(); return; }
+  if (mod && /^[1-9]$/.test(e.key) && state.show.lists[Number(e.key) - 1]) { e.preventDefault(); switchList(state.show.lists[Number(e.key) - 1].id); return; }
   if (!mod && LightUI.handleKey(e)) { e.preventDefault(); return; }
   if (LightUI.tab !== 'cues') return;
   if (!mod && Timeline.handleKey(e)) { e.preventDefault(); return; }
   if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); moveCue(1); return; }
   if (e.key === 'ArrowUp' && e.altKey) { e.preventDefault(); moveCue(-1); return; }
-  if (e.key === 'ArrowDown') { e.preventDefault(); state.mode === 'show' ? setPlayhead(state.playhead + 1) : moveSelection(1); return; }
-  if (e.key === 'ArrowUp') { e.preventDefault(); state.mode === 'show' ? setPlayhead(state.playhead - 1) : moveSelection(-1); return; }
+  if (e.key === 'ArrowDown') { e.preventDefault(); state.mode === 'show' ? (controlBlocked('Standby') || setPlayhead(state.playhead + 1)) : moveSelection(1); return; }
+  if (e.key === 'ArrowUp') { e.preventDefault(); state.mode === 'show' ? (controlBlocked('Standby') || setPlayhead(state.playhead - 1)) : moveSelection(-1); return; }
   if ((e.key === 'Backspace' || e.key === 'Delete') && mod) { e.preventDefault(); deleteCue(); return; }
-  if (e.key.toLowerCase() === 'p' && !mod) { log(engine.togglePause() ? 'Paused all' : 'Resumed all'); return; }
+  if (e.key.toLowerCase() === 'p' && !mod) { togglePauseAll(); return; }
 });
 
 // ---------------- menu & external commands ----------------
 async function cmdOpen() {
   if (state.dirty && !confirm('Discard unsaved changes to this show?')) return;
+  if (state.dirty) window.api.recoveryClear(state.showPath);
   const r = await window.api.openShow();
   if (r) loadShow(r.data, r.path);
 }
 async function openPath(p) {
   if (state.dirty && !confirm('Discard unsaved changes to this show?')) return;
+  if (state.dirty) window.api.recoveryClear(state.showPath);
   const r = await window.api.openShowPath(p);
   if (r && !r.error) loadShow(r.data, r.path); else if (r) alert('Could not open show: ' + r.error);
 }
 window.api.onMenu(async (cmd) => {
   switch (cmd) {
-    case 'new': if (!state.dirty || confirm('Discard unsaved changes?')) { loadShow(defaultShow(), null); } break;
+    case 'new': if (!state.dirty || confirm('Discard unsaved changes?')) { if (state.dirty) window.api.recoveryClear(state.showPath); Safety.newShow(); } break;
+    case 'template-new': Safety.chooseTemplate(); break;
+    case 'template-save': Safety.saveTemplate(); break;
+    case 'bundle': Safety.bundle(); break;
+    case 'backups': Safety.backups(); break;
+    case 'recover': Safety.offerRecovery(true); break;
+    case 'preshow': Preshow.open(); break;
+    case 'media-check': MediaCheck.open(); break;
+    case 'list-new': addList(); break;
     case 'open': cmdOpen(); break;
     case 'save': save(false); break;
     case 'save-as': save(true); break;
@@ -1267,13 +1524,28 @@ window.api.onDisplaysChanged(() => log('Display connected/disconnected'));
 window.api.onOscIn(({ address, args, from }) => {
   let a = address.replace(/^\/workspace\/[^/]+/, '');
   log(`OSC in ${address} ${args.join(' ')} (${from})`, 'in');
+  if (!/^\/(panic|stop|hardStop|action\/panic)$/.test(a) && controlBlocked('OSC ' + a)) return;
+  const lm = /^\/list\/([^/]+)\/(go|select|stop|playhead\/next|playhead\/previous)$/.exec(a);
+  if (lm) {
+    const L = findList(decodeURIComponent(lm[1]));
+    if (!L) { log(`No cue list ${lm[1]}`, 'err'); return; }
+    if (lm[2] === 'go') go({ listId: L.id });
+    else if (lm[2] === 'select') switchList(L.id);
+    else if (lm[2] === 'stop') { const ids = new Set(); walk(L.cues, (c) => ids.add(c.id)); engine.instances.filter((i) => i.live && !i.parent && ids.has(i.cue.id)).forEach((i) => stopCueUser(i.cue.id, 0.5)); }
+    else {
+      const d = lm[2].endsWith('next') ? 1 : -1;
+      if (L === activeList()) setPlayhead(state.playhead + d);
+      else { state.playheads[L.id] = Math.max(0, Math.min(L.cues.length, playheadOf(L) + d)); if (window.LinkCtl) LinkCtl.emit({ type: 'playhead', listId: L.id, idx: state.playheads[L.id] }); renderListTabs(); }
+    }
+    return;
+  }
   const m = /^\/cue\/([^/]+)\/(\w+)$/.exec(a);
   const act = /^\/action\/([a-z-]+)(?:\/(on|off))?$/.exec(a);
   const bm = /^\/button\/(\d+)$/.exec(a);
   if (bm) { const b = showButtons().items[Number(bm[1]) - 1]; if (b) runAction(b); else log(`No button ${bm[1]}`, 'err'); return; }
   if (act) {
     const name = act[1], onoff = act[2];
-    if (name === 'blackout' && onoff) { lighting.blackout = onoff === 'on'; return; }
+    if (name === 'blackout' && onoff) { runAction({ action: 'blackout', value: onoff === 'on' }); return; }
     if (name === 'dmx' && onoff) { applySettings({ dmxEnabled: onoff === 'on' }); return; }
     if (ACTIONS.some(([v]) => v === name)) runAction({ action: name, fade: Number(args[0]) || 0 });
     else log(`Unknown action ${name}`, 'err');
@@ -1282,9 +1554,9 @@ window.api.onOscIn(({ address, args, from }) => {
   if (a === '/go') go();
   else if (a === '/panic') panic();
   else if (a === '/stop' || a === '/hardStop') stopAll();
-  else if (a === '/pause') { if (!engine.paused) engine.togglePause(); }
-  else if (a === '/resume') { if (engine.paused) engine.togglePause(); }
-  else if (a === '/togglepause' || a === '/togglePause') engine.togglePause();
+  else if (a === '/pause') setPausedAll(true);
+  else if (a === '/resume') setPausedAll(false);
+  else if (a === '/togglepause' || a === '/togglePause') setPausedAll(!engine.paused);
   else if (a === '/playhead/next' || a === '/select/next') setPlayhead(state.playhead + 1);
   else if (a === '/playhead/previous' || a === '/select/previous') setPlayhead(state.playhead - 1);
   else if (a.startsWith('/playhead/') || a.startsWith('/select/')) {
@@ -1295,8 +1567,10 @@ window.api.onOscIn(({ address, args, from }) => {
     const num = decodeURIComponent(m[1]);
     if (m[2] === 'start') fireByNumber(num, false);
     else if (m[2] === 'go') fireByNumber(num, true);
-    else if (m[2] === 'stop' || m[2] === 'hardStop') { const t = engine.instancesFor(num); t.forEach((i) => { i.cancelled = true; i.stop(m[2] === 'stop' ? 0.5 : 0); }); }
-    else if (m[2] === 'panic') { engine.instancesFor(num).forEach((i) => { i.cancelled = true; i.stop(1.5); }); }
+    else if (m[2] === 'stop' || m[2] === 'hardStop' || m[2] === 'panic') {
+      const fade = m[2] === 'stop' ? 0.5 : m[2] === 'panic' ? 1.5 : 0;
+      [...new Set(engine.instancesFor(num).map((i) => i.cue.id))].forEach((id) => stopCueUser(id, fade));
+    }
   } else log(`Unknown OSC command ${address}`, 'err');
 });
 
@@ -1306,20 +1580,28 @@ window.api.onOscIn(({ address, args, from }) => {
   const info = await window.api.appInfo();
   state.oscIn = info.oscIn;
   videoOutputs();
-  state.show = defaultShow();
+  state.show = ensureLists(defaultShow());
   applyAudioMap();
   LightingEngine.ensureLighting(state.show);
   resetHistory();
   Timeline.init();
   LightUI.init();
   lighting.rebuild();
+  renderListTabs();
   renderAll();
+  LinkCtl.init();
+  Feedback.init();
+  Safety.init();
   const pending = await window.api.pendingShow();
   const p = pending || state.settings.lastShowPath;
   if (p) {
     const r = await window.api.openShowPath(p);
-    if (r && !r.error) await loadShow(r.data, r.path);
-  }
+    if (r && !r.error) await loadShow(r.data, r.path, { keepRecovery: true });
+    else if (r && r.error) log(`Could not reopen ${baseName(p)}: ${r.error}`, 'err');
+  } else if (!pending && state.settings.defaultTemplate) await Safety.newShow();
+  if (info.rendererRestarts) log('ShowCue recovered from a program error and restarted this window.', 'err');
+  else if (info.crashedLastTime) log('ShowCue did not close properly last time.', 'err');
+  await Safety.offerRecovery(false, { auto: info.rendererRestarts > 0 });
   // open the video output automatically if a second screen was chosen before and is connected
   const displays = await window.api.listDisplays();
   for (const [i, o] of videoOutputs().entries()) {

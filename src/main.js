@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, protocol, screen, Menu, powerSaveBlocker, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, screen, Menu, powerSaveBlocker, powerMonitor, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -8,7 +8,19 @@ const { Readable } = require('stream');
 const osc = require('./osc');
 const { DmxOutput, interfaces: netInterfaces } = require('./dmx');
 const { readZipEntry } = require('./unzip');
+const showfiles = require('./showfiles');
+const media = require('./media');
+const { AppLog } = require('./applog');
+const { Link } = require('./link');
+const { execFile } = require('child_process');
 const dmx = new DmxOutput();
+
+// Keep timers, audio and video running at full speed even when a window is
+// hidden, covered or in the background – a show must never be throttled.
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const SCHEME = 'showcue';
 if (process.env.SHOWCUE_USERDATA) app.setPath('userData', process.env.SHOWCUE_USERDATA);
@@ -21,6 +33,11 @@ const outWins = new Map(); // screen number (1-3) -> BrowserWindow
 let btnWin = null;
 let isDirty = false;
 let pendingOpenPath = null;
+let appState = { mode: 'edit', running: false, showPath: null };
+let applog = null, recovery = null, templates = null, link = null;
+let crashedLastTime = false, rendererRestarts = 0, sleepBlocker = null;
+const lockFile = () => path.join(app.getPath('userData'), 'running.lock');
+const logLine = (s) => { if (applog) applog.write(s); };
 let oscIn = null;
 let oscInStatus = { port: null, ok: false, error: null };
 const oscOut = dgram.createSocket('udp4');
@@ -39,7 +56,14 @@ const defaultSettings = {
   dmxEnabled: false,
   dmxIface: '',
   lastShowPath: null,
-  recent: []
+  recent: [],
+  autosaveMinutes: 1,
+  linkPort: 53010,
+  linkPeers: '',
+  linkAutoTakeover: false,
+  linkCorrect: true,
+  feedback: [],
+  defaultTemplate: ''
 };
 function loadSettings() {
   try { return { ...defaultSettings, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) }; }
@@ -163,11 +187,30 @@ function createMainWindow() {
   if (process.env.SHOWCUE_DEBUG) {
     mainWin.webContents.on('console-message', (e, level, message, line, source) => console.log(`[renderer:${level}] ${message} (${source}:${line})`));
   }
+  mainWin.webContents.on('render-process-gone', (e, d) => {
+    logLine(`MAIN WINDOW renderer gone: ${d.reason} (${d.exitCode})`);
+    if (d.reason === 'clean-exit' || !mainWin) return;
+    rendererRestarts++;
+    setTimeout(() => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.reload(); }, 300);
+  });
+  mainWin.webContents.on('unresponsive', () => logLine('MAIN WINDOW unresponsive'));
+  mainWin.webContents.on('responsive', () => logLine('MAIN WINDOW responsive again'));
+  // Reloading the page would stop the show, so Cmd+R / F5 are caught here.
+  mainWin.webContents.on('before-input-event', (e, input) => {
+    const k = (input.key || '').toLowerCase();
+    if (input.type === 'keyDown' && (((input.meta || input.control) && k === 'r') || k === 'f5')) e.preventDefault();
+  });
   mainWin.on('close', (e) => {
+    if (appState.running || appState.mode === 'show') {
+      const r = dialog.showMessageBoxSync(mainWin, { type: 'warning', buttons: ['Keep running', 'Quit'], defaultId: 0, cancelId: 0, message: appState.running ? 'Cues are running. Quit ShowCue anyway?' : 'ShowCue is in Show mode. Quit anyway?' });
+      if (r === 0) { e.preventDefault(); return; }
+      appState.running = false; appState.mode = 'edit';
+    }
     if (isDirty) {
       const r = dialog.showMessageBoxSync(mainWin, { type: 'warning', buttons: ['Save', "Don't Save", 'Cancel'], defaultId: 0, cancelId: 2, message: 'Save changes to this show before closing?' });
       if (r === 2) { e.preventDefault(); return; }
       if (r === 0) { e.preventDefault(); mainWin.webContents.send('menu', 'save-then-quit'); return; }
+      if (r === 1 && recovery) recovery.clear(appState.showPath);
     }
   });
   mainWin.on('closed', () => { mainWin = null; for (const w of outWins.values()) w.close(); });
@@ -197,6 +240,11 @@ function openOutput(screenNo, displayId) {
   win.loadURL(`${SCHEME}://local/ui/output.html?screen=${screenNo}`);
   win.once('ready-to-show', () => { win.showInactive(); if (!isPrimary) win.setFullScreen(true); if (mainWin) mainWin.focus(); });
   win.on('closed', () => { if (outWins.get(screenNo) === win) outWins.delete(screenNo); if (mainWin) mainWin.webContents.send('output:closed', screenNo); });
+  win.webContents.on('render-process-gone', (e, det) => {
+    logLine(`SCREEN ${screenNo} renderer gone: ${det.reason}`);
+    if (det.reason === 'clean-exit') return;
+    setTimeout(() => { try { if (!win.isDestroyed()) win.webContents.reload(); } catch (err) {} if (mainWin) mainWin.webContents.send('output:restarted', screenNo); }, 300);
+  });
   outWins.set(screenNo, win);
   return { screen: screenNo, id: d.id, label: d.label || `${d.bounds.width}×${d.bounds.height}`, primary: isPrimary };
 }
@@ -229,7 +277,16 @@ function buildMenu() {
       { label: 'Save', accelerator: 'CmdOrCtrl+S', click: send('save') },
       { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: send('save-as') },
       { type: 'separator' },
+      { label: 'New Show from Template…', click: send('template-new') },
+      { label: 'Save as Template…', click: send('template-save') },
+      { type: 'separator' },
+      { label: 'Export Show Bundle (show + all media)…', click: send('bundle') },
+      { label: 'Restore from Backup…', click: send('backups') },
+      { label: 'Recover Unsaved Changes…', click: send('recover') },
+      { type: 'separator' },
       { label: 'Find Missing Media in Folder…', click: send('relink') },
+      { label: 'Check & Convert Media…', click: send('media-check') },
+      { label: 'Show Log Folder', click: () => shell.openPath(path.join(app.getPath('userData'), 'Logs')) },
       ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit' }])
     ] },
     { label: 'Edit', submenu: [
@@ -239,14 +296,16 @@ function buildMenu() {
       { label: 'Edit / Show Mode', accelerator: 'CmdOrCtrl+E', click: send('toggle-mode') }
     ] },
     { label: 'Show', submenu: [
+      { label: 'Pre-show Check…', accelerator: 'CmdOrCtrl+K', click: send('preshow') },
       { label: 'Settings & Outputs…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
+      { label: 'New Cue List', click: send('list-new') },
       { label: 'Open Video Output', accelerator: 'CmdOrCtrl+Shift+O', click: send('open-output') },
       { label: 'Button Panel', accelerator: 'CmdOrCtrl+B', click: () => openButtons() },
       { label: 'Edit Buttons…', click: send('edit-buttons') },
       { type: 'separator' },
       { label: 'Companion / OSC Commands…', click: send('help-osc') }
     ] },
-    { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] }
+    { label: 'View', submenu: [{ label: 'Reload Window (stops the show)', click: () => { if (mainWin && dialog.showMessageBoxSync(mainWin, { type: 'warning', buttons: ['Cancel', 'Reload'], defaultId: 0, cancelId: 0, message: 'Reloading stops everything that is playing. Reload?' }) === 1) mainWin.webContents.reload(); } }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -274,7 +333,7 @@ function registerIpc() {
     applyDmxSettings();
     return settings;
   });
-  ipcMain.handle('app:info', () => ({ platform: process.platform, version: app.getVersion(), ips: localIPs(), oscIn: oscInStatus, hostname: os.hostname() }));
+  ipcMain.handle('app:info', () => ({ platform: process.platform, version: app.getVersion(), ips: localIPs(), oscIn: oscInStatus, hostname: os.hostname(), crashedLastTime, rendererRestarts, ffmpeg: media.ffmpegPath() }));
   ipcMain.on('app:dirty', (e, v) => { isDirty = !!v; if (mainWin) mainWin.setDocumentEdited && mainWin.setDocumentEdited(isDirty); });
   ipcMain.on('app:title', (e, t) => { if (mainWin) mainWin.setTitle(t); });
   ipcMain.on('app:quit-after-save', () => { isDirty = false; if (mainWin) mainWin.close(); });
@@ -286,21 +345,80 @@ function registerIpc() {
   });
   ipcMain.handle('show:openPath', (e, p) => { try { return readShow(p); } catch (err) { return { error: String(err.message || err) }; } });
   ipcMain.handle('show:pending', () => { const p = pendingOpenPath; pendingOpenPath = null; return p; });
-  ipcMain.handle('show:save', async (e, { filePath, data, saveAs }) => {
+  ipcMain.handle('show:save', async (e, { filePath, data, saveAs, auto, prevPath }) => {
     let p = filePath;
     if (!p || saveAs) {
       const r = await dialog.showSaveDialog(mainWin, { defaultPath: p || 'Untitled.showcue', filters: SHOW_FILTERS });
       if (r.canceled || !r.filePath) return null;
       p = r.filePath;
     }
-    // keep a rolling backup of the previous version
-    try { if (fs.existsSync(p)) fs.copyFileSync(p, p + '.bak'); } catch (err) {}
-    fs.writeFileSync(p, JSON.stringify(data, null, 2));
+    try { await showfiles.backupBefore(p, { auto }); } catch (err) { logLine('backup failed: ' + err.message); }
+    try { await showfiles.writeAtomic(p, JSON.stringify(data, null, 2)); }
+    catch (err) { logLine('SAVE FAILED ' + p + ': ' + err.message); return { error: String(err.message || err) }; }
+    if (recovery) { recovery.clear(p); if (prevPath !== p) recovery.clear(prevPath); }
+    logLine(`Saved ${p}${auto ? ' (autosave)' : ''}`);
     settings.lastShowPath = p;
     settings.recent = [p, ...settings.recent.filter((x) => x !== p)].slice(0, 8);
     saveSettings();
     return { path: p };
   });
+
+  ipcMain.handle('show:readFile', async (e, p) => { try { return { data: JSON.parse(await fs.promises.readFile(p, 'utf8')) }; } catch (err) { return { error: String(err.message || err) }; } });
+  ipcMain.handle('show:backups', (e, p) => showfiles.listBackups(p));
+  ipcMain.handle('recovery:write', async (e, { originalPath, data }) => { try { await recovery.write(originalPath, data); return true; } catch (err) { return false; } });
+  ipcMain.handle('recovery:clear', (e, p) => recovery.clear(p));
+  ipcMain.handle('recovery:list', () => recovery.list());
+  ipcMain.handle('templates:list', () => templates.list());
+  ipcMain.handle('templates:save', (e, { name, data }) => templates.save(name, data));
+  ipcMain.handle('templates:read', (e, name) => templates.read(name));
+  ipcMain.handle('templates:remove', (e, name) => templates.remove(name));
+  ipcMain.handle('show:bundle', async (e, data) => {
+    const r = await dialog.showOpenDialog(mainWin, { title: 'Choose where to put the show bundle', buttonLabel: 'Export here', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths.length) return null;
+    try {
+      let last = 0;
+      const res = await showfiles.exportBundle(data, r.filePaths[0], (p) => { const now = Date.now(); if (now - last > 150 || p.done === p.total) { last = now; if (mainWin) mainWin.webContents.send('bundle:progress', p); } });
+      logLine(`Exported bundle ${res.folder} (${res.files} files)`);
+      return res;
+    } catch (err) { return { error: String(err.message || err) }; }
+  });
+  ipcMain.handle('app:power', async (e, showPath) => {
+    const out = { onBattery: powerMonitor.isOnBatteryPower ? powerMonitor.isOnBatteryPower() : false, sleepBlocked: sleepBlocker !== null && powerSaveBlocker.isStarted(sleepBlocker) };
+    try { const sf = await fs.promises.statfs(showPath ? path.dirname(showPath) : app.getPath('home')); out.freeBytes = sf.bavail * sf.bsize; } catch (err) {}
+    return out;
+  });
+  ipcMain.handle('net:ping', (e, host) => new Promise((resolve) => {
+    if (!host) { resolve(false); return; }
+    const args = process.platform === 'win32' ? ['-n', '1', '-w', '1000', host] : process.platform === 'darwin' ? ['-c', '1', '-t', '2', host] : ['-c', '1', '-W', '1', host];
+    execFile('ping', args, { timeout: 4000, windowsHide: true }, (err) => resolve(!err));
+  }));
+  ipcMain.on('app:log', (e, lines) => { for (const l of lines) logLine(l); });
+  ipcMain.on('app:state', (e, st) => { appState = { ...appState, ...st }; });
+  // media checks & conversion
+  ipcMain.handle('media:ffmpeg', () => media.ffmpegPath());
+  ipcMain.handle('media:probe', (e, file) => media.probe(file));
+  const convJobs = new Map();
+  ipcMain.handle('media:convert', async (e, { file, kind, info }) => {
+    const job = media.convert(file, kind, info, (pct) => { if (mainWin) mainWin.webContents.send('media:progress', { file, pct }); });
+    convJobs.set(file, job.id);
+    const r = await job.promise;
+    convJobs.delete(file);
+    logLine(`Convert ${file}: ${r.ok ? 'ok → ' + r.out : r.error}`);
+    return r;
+  });
+  ipcMain.on('media:cancel', (e, file) => { const id = convJobs.get(file); if (id) media.cancel(id); });
+  // feedback to Companion etc. (sent even in backup mode – it's only status)
+  ipcMain.on('osc:feedback', (e, msgs) => {
+    for (const m of msgs) {
+      try { oscOut.send(osc.encode(m.address, m.args || []), Number(m.port), m.host); } catch (err) {}
+    }
+  });
+  // main/backup link
+  ipcMain.handle('link:configure', (e, cfg) => link.configure(cfg));
+  ipcMain.on('link:send', (e, { msg, repeat }) => link.send(msg, repeat));
+  ipcMain.on('link:setShow', (e, json) => link.setShow(json));
+  ipcMain.handle('link:fetchShow', () => link.fetchShow());
+  ipcMain.handle('link:status', () => link.status());
 
   ipcMain.handle('dialog:media', async (e, { multi }) => {
     const r = await dialog.showOpenDialog(mainWin, { properties: multi ? ['openFile', 'multiSelections'] : ['openFile'], filters: [{ name: 'Media', extensions: MEDIA_EXT }, { name: 'All files', extensions: ['*'] }] });
@@ -412,6 +530,14 @@ else {
 
   app.whenReady().then(() => {
     settings = loadSettings();
+    applog = new AppLog(path.join(app.getPath('userData'), 'Logs'));
+    recovery = new showfiles.Recovery(path.join(app.getPath('userData'), 'Recovery'));
+    templates = new showfiles.Templates(path.join(app.getPath('userData'), 'Templates'));
+    link = new Link({ onMessage: (msg, from) => { if (mainWin) mainWin.webContents.send('link:message', { msg, from }); }, onStatus: (st) => { if (mainWin) mainWin.webContents.send('link:status', st); } });
+    crashedLastTime = fs.existsSync(lockFile());
+    try { fs.writeFileSync(lockFile(), String(process.pid)); } catch (e) {}
+    logLine(`---- ShowCue ${app.getVersion()} started on ${os.hostname()}${crashedLastTime ? ' (previous session did not close cleanly)' : ''}`);
+    process.on('uncaughtException', (err) => { logLine('MAIN uncaught: ' + (err && err.stack || err)); });
     // Allow device labels for audio output selection without prompting for the mic.
     session.defaultSession.setPermissionCheckHandler((wc, permission) => ['media', 'speaker-selection', 'audioOutputDevices'].includes(permission) || permission === 'fullscreen');
     session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(['media', 'speaker-selection', 'fullscreen'].includes(permission)));
@@ -421,9 +547,17 @@ else {
     createMainWindow();
     startOscIn();
     applyDmxSettings();
-    powerSaveBlocker.start('prevent-display-sleep');
+    // stop the computer and its displays sleeping while ShowCue is open
+    sleepBlocker = powerSaveBlocker.start('prevent-display-sleep');
+    // ask the OS for a little more priority for every ShowCue process (ignored where not allowed)
+    const bump = () => { for (const m of app.getAppMetrics()) { try { os.setPriority(m.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch (e) {} } };
+    setTimeout(bump, 4000); app.on('browser-window-created', () => setTimeout(bump, 3000));
+    powerMonitor.on('on-battery', () => { logLine('Power: running on battery'); if (mainWin) mainWin.webContents.send('power:battery', true); });
+    powerMonitor.on('on-ac', () => { logLine('Power: back on mains'); if (mainWin) mainWin.webContents.send('power:battery', false); });
     screen.on('display-added', () => mainWin && mainWin.webContents.send('displays:changed'));
     screen.on('display-removed', () => mainWin && mainWin.webContents.send('displays:changed'));
   });
   app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', () => { logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); });
+  app.on('child-process-gone', (e, d) => logLine(`process gone: ${d.type} ${d.reason}`));
 }

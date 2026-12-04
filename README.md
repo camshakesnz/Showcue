@@ -8,7 +8,12 @@ ShowCue is a free cue player for live events, in the spirit of QLab, with a ligh
 - **Lighting:** patch fixtures from open-source libraries and program with a Programmer, palettes and an FX engine. Output goes over Art-Net or sACN.
 - **Timelines:** cues placed on a song's waveform that fire at exact points in the track and stay in sync when you pause or scrub.
 
-It also has a button panel and full OSC remote control for Bitfocus Companion and Stream Decks, plus main/backup operation. It runs on macOS and Windows.
+It also has:
+- **Control:** multiple cue lists, a button panel, and full OSC remote control with live feedback for Bitfocus Companion and Stream Decks.
+- **Main/backup:** a link that keeps a backup machine in step.
+- **Safety:** a pre-show check, a media checker and converter, and autosave, crash recovery, backups and portable show bundles.
+
+It runs on macOS and Windows.
 
 ---
 
@@ -17,15 +22,21 @@ It also has a button panel and full OSC remote control for Bitfocus Companion an
 - [Install](#install)
 - [Settings](#settings)
 - [Cue types](#cue-types)
+- [Cue lists](#cue-lists)
 - [Running a show](#running-a-show)
+- [Pre-show check](#pre-show-check)
 - [Timeline (waveform editor)](#timeline-waveform-editor)
 - [Video and stills](#video-and-stills)
 - [Audio outputs](#audio-outputs)
 - [Button panel](#button-panel)
 - [Lighting](#lighting)
 - [Remote control (OSC)](#remote-control-osc)
+- [Feedback to Companion](#feedback-to-companion)
 - [Main and backup machines](#main-and-backup-machines)
-- [Editing and show files](#editing-and-show-files)
+- [Show files: autosave, recovery, backups, bundles and templates](#show-files-autosave-recovery-backups-bundles-and-templates)
+- [Media check and convert](#media-check-and-convert)
+- [Reliability](#reliability)
+- [Editing](#editing)
 - [Video hardware notes](#video-hardware-notes)
 - [Licences](#licences)
 
@@ -62,7 +73,9 @@ Open **Show › Settings & Outputs** (Cmd/Ctrl+,). Some settings are saved in th
 | OSC destinations | Show | Name, IP address and port of each device that OSC cues send to. |
 | OSC in | Machine | The port ShowCue listens on (default 53000). Settings shows this machine's IP address. |
 | Lighting output | Machine | Art-Net and sACN universes, the network interface, and the master DMX on/off switch. See [Lighting output](#lighting-output). |
-| Backup machine | Machine | Plays everything but sends no OSC and no DMX. See [Main and backup](#main-and-backup-machines). |
+| Main / backup | Machine | Whether this is the backup machine, and on the main, which backup computers to keep in step. See [Main and backup](#main-and-backup-machines). |
+| Show files | Machine | How often to autosave. |
+| Feedback to Companion | Machine | Where to send ShowCue's state. See [Feedback to Companion](#feedback-to-companion). |
 | GO guard, panic fade | Show | Ignores a second GO within a short time, and sets the panic fade-out time. |
 
 ## Cue types
@@ -82,6 +95,15 @@ Every cue has a number, name, colour, notes and pre-wait. It also has an **After
 
 **Button only:** GO skips the cue, so it can be fired only from the button panel, OSC or by clicking. Use it for things that happen outside the running order, such as a hazer, house lights or a holding slide.
 
+## Cue lists
+
+A show can have several cue lists, shown as tabs above the cue list. Each list has its own standby cue. GO runs the list on screen.
+
+- **Typical use:** keep the running order in **Main**, and put things that happen outside it in their own lists, such as haze, house lights or walk-in and interval music. Fire those from the button panel or Companion without losing your place.
+- **Managing lists:** **+ List** adds one, double-clicking a tab renames it, and ✕ deletes the list on screen. Cmd/Ctrl+1…9 switches lists.
+- **Moving cues:** the inspector's **Cue list** menu moves a cue to another list.
+- **Remote control:** cue numbers work across all lists, so `/cue/HZON/start` finds a cue wherever it is. `/list/<name>/go` runs the standby cue of any list.
+
 ## Running a show
 
 | Key | Does |
@@ -93,8 +115,26 @@ Every cue has a number, name, colour, notes and pre-wait. It also has an **After
 | Cmd/Ctrl+E | Switch between Edit and Show mode. Show mode hides the editing tools and locks the list. |
 | Cmd/Ctrl+. | Stop everything |
 | Cmd/Ctrl+B | Open the button panel |
+| Cmd/Ctrl+K | Pre-show check |
+| Cmd/Ctrl+1…9 | Switch cue list |
 
 The **STANDBY** box shows the next cue and its notes, so you can use the notes for reminders. The **RUNNING** box counts down the current track.
+
+ShowCue asks before quitting while cues are running or in Show mode. Reload is disabled in the window, because reloading would stop the show.
+
+## Pre-show check
+
+**Show › Pre-show Check** (Cmd/Ctrl+K, or the **✓ Check** pill) checks everything that can go wrong before doors open. It lists each check as a problem, a warning or OK, with a button to fix it where possible.
+
+- **Show file:** saved, with no unsaved changes.
+- **Media:** every file is found, and every file actually decodes on this computer.
+- **Audio:** each output's interface is connected and has the channels it's mapped to. It warns if an output follows the system default, which can change when headphones are plugged in.
+- **Screens:** every screen used by cues is switched on, has its display connected, and is open.
+- **Lighting:** DMX is on, the chosen network interface is present, and there are no send errors.
+- **OSC:** every destination used by a cue has an address and answers a ping. Companion input is listening.
+- **Cue list:** no duplicate cue numbers, no fade or stop cues or buttons pointing at cues that don't exist, and no media cues without a file.
+- **Main/backup:** the link is up, and both machines have the same show.
+- **Computer:** on mains power, sleep is blocked, and there's free disk space. It also reminds you to switch off notifications and updates.
 
 ## Timeline (waveform editor)
 
@@ -265,6 +305,10 @@ ShowCue listens for OSC over UDP on the **OSC in** port (default 53000). In Bitf
 | `/action/blackout`, `/action/blackout/on`, `/action/blackout/off` | Lighting blackout: toggle, on, off |
 | `/action/release-lights` | Release lighting to defaults |
 | `/action/dmx/on`, `/action/dmx/off` | This machine's DMX output on or off |
+| `/list/<name or number>/go` | GO the standby cue of that cue list |
+| `/list/<name>/select` | Show that list |
+| `/list/<name>/stop` | Stop the cues from that list |
+| `/list/<name>/playhead/next`, `/list/<name>/playhead/previous` | Move that list's standby |
 
 QLab-style addresses beginning `/workspace/<id>/` are also accepted. **Help › OSC** in the app shows the same list.
 
@@ -272,16 +316,96 @@ QLab-style addresses beginning `/workspace/<id>/` are also accepted. **Help › 
 
 Add the console as an **OSC destination**, then use OSC cues. For example, on a Hog 4 (OSC input port 7001), send `/hog/playback/go/0` with the cue number as a string argument, such as `"1.5"` for list 1 cue 5. Any device that accepts OSC can be cued the same way.
 
+## Feedback to Companion
+
+ShowCue can send its state back to Companion, so Stream Deck keys show the standby cue, a countdown and which buttons are on. Set this up in **Settings › Feedback to Companion**.
+
+**Companion variables mode:**
+- **Where it sends:** Companion's OSC listener (Settings › Protocols › OSC, port 12321).
+- **What it sets:** custom variables. Create the ones you want in Companion first (Variables › Custom variables), then use them on keys, such as `$(custom:showcue_remaining)`. **Copy variable names** in ShowCue puts the full list on the clipboard.
+
+**Plain OSC mode** sends `/showcue/<name>` with a text value to any other receiver.
+
+| Variable (with the default `showcue_` prefix) | Value |
+|---|---|
+| `standby_number`, `standby_name`, `standby_notes` | The standby cue |
+| `running_number`, `running_name` | What's playing |
+| `remaining`, `remaining_s`, `elapsed`, `progress` | Countdown (e.g. `-1:23`), whole seconds left, time played, percent done |
+| `running_count`, `list`, `mode`, `show` | Number of running cues, the list on screen, `show` or `edit`, the show's title |
+| `paused`, `blackout`, `dmx` | `1` or `0` |
+| `button_1`, `button_2`… | `1` while that button-panel button is lit |
+| `list_1_standby`, `list_2_standby`… | Each cue list's standby cue |
+| `link` | Main/backup status |
+
+Values are sent when they change, and all of them every 5 s. Turn feedback on for the main machine only, or give the backup a different prefix.
+
 ## Main and backup machines
 
-Run the same show file on two computers and tick **Backup machine** on the second one. Both run the cues when they get the same GOs (send every Companion button to both), but only the main machine sends OSC and DMX, so the two can't fight over the lighting. If the main machine fails, untick Backup on the other one and carry on.
+Run the same show on two computers. Open both from a show bundle so the media paths match.
 
-## Editing and show files
+1. On the backup, open **Settings › Main / backup** and tick **This is the backup machine**.
+2. On the main, enter the backup's IP address. Both machines must use the same link port (default 53010, UDP and TCP).
+
+Once linked:
+
+- **Mirroring:** the main sends every GO, stop, pause, standby move, clear and timeline jump to the backup the moment it happens. It also sends a heartbeat five times a second with what's playing and where.
+- **Staying in step:** the backup corrects drift over 150 ms. It starts anything it missed, at the right point, and stops anything the main isn't playing. A backup started part-way through a song catches up.
+- **Output:** only the main sends OSC and DMX.
+- **Backup controls:** while the main is there, the backup ignores its own keyboard, buttons and Companion, except Panic and Stop. That means Companion can safely send every button to both machines.
+- **Show changes:** if the backup's show differs from the main's, its banner says so. Click **Get the show from the main** on the backup, or the **Backup** pill on the main, to copy the main's show across. The backup loads it once nothing is playing, using its own copies of the media.
+- **If the main fails:** the backup shows a flashing **MAIN LOST** banner. Click **Take over** to make it send OSC and DMX and respond to controls. You can also set it to take over automatically.
+- **Status:** the top bar shows the link state on both machines, and the pre-show check reports it.
+
+## Show files: autosave, recovery, backups, bundles and templates
+
+- **Saving:** a show is written to a temporary file, flushed to disk and then swapped in. A crash or power cut during a save can't leave a half-written show.
+- **Backups:** every save over an existing show keeps the previous version in a **ShowCue Backups** folder next to it, keeping the newest 30. **File › Restore from Backup…** opens one as unsaved changes.
+- **Autosave:** the show file is saved every minute while you edit. You can change this in Settings, or set 0 to turn it off. Autosave waits while cues are running or in Show mode, and makes at most one backup every 10 minutes.
+- **Crash recovery:**
+  - **Recovery copy:** every 15 s, unsaved changes are kept in a recovery copy, including for a show that's never been saved.
+  - **After an unexpected close:** ShowCue offers to recover them at the next start. Use **File › Recover Unsaved Changes…** to see them again.
+  - **After a window error:** if the window itself has an error, ShowCue restarts it and puts your work straight back.
+- **Reopening:** ShowCue reopens the last show and its video screens at launch.
+- **Show bundle (File › Export Show Bundle…):** copies the show and every audio, video, image and playlist file into one folder:
+  - `Show.showcue`
+  - `Media/Audio`
+  - `Media/Video`
+  - `Media/Images`
+  - `Media/Playlists`
+
+  Files with the same name from different places are kept apart. ShowCue checks there's enough disk space first. Copy the folder to the backup machine or a USB drive and open the show there; every file is found automatically.
+- **Templates:**
+  - **Saving (File › Save as Template…):** keeps a show's setup: audio outputs, OSC destinations, the button panel, cue list names, and the lighting patch, groups, palettes and FX. Cues are optional.
+  - **Using (File › New Show from Template…):** starts a new show from a template. One template can be the default for every new show.
+- **Logs:** each day's log, including every GO, error and save, is kept in the Logs folder (**File › Show Log Folder**).
+
+## Media check and convert
+
+ShowCue checks every media file by decoding it on this computer, not by trusting the file extension.
+
+- **What it flags:** files it can't play, such as ProRes video, AIFF audio and some other codecs. They're marked **⚠ can't play** in the cue list, and a red pill appears in the top bar. Adding such a file opens the converter straight away.
+- **Converting (File › Check & Convert Media…):** makes a copy next to the original and points the cues at the copy. The original is left alone. The bundled ffmpeg is used, or the system's own.
+  - Video becomes H.264 `.mp4`.
+  - Video with transparency, such as ProRes 4444, becomes VP9 `.webm`, which keeps the alpha.
+  - Audio becomes 24-bit `.wav`.
+- **During a show:** checks pause while cues run, and converting asks first.
+
+Formats that play: WAV, MP3, AAC/M4A, FLAC, Ogg/Opus; H.264, HEVC (on supported hardware), VP8/VP9 and AV1 video in MP4, MOV or WebM; PNG, JPEG, GIF, WebP, SVG and BMP stills.
+
+## Reliability
+
+- **Isolation:** audio plays through Web Audio on its own real-time thread. Video plays in separate output processes, and OSC and DMX are sent from the main process. Heavy work such as video decoding doesn't compete with cue timing.
+- **No throttling:** background timer throttling and window occlusion throttling are turned off, so nothing slows down when a window is hidden. ShowCue asks the OS for above-normal priority where that's allowed, and the computer and displays are kept awake.
+- **Fast GO:** moving to the next cue only touches the rows that change. The next three cues' audio is preloaded so GO is instant.
+- **Errors:** a cue that fails to start, or fails while running, is stopped and logged without affecting anything else. Program errors are logged rather than shown as pop-ups.
+- **Crashes:** if a video screen crashes, it restarts by itself.
+
+## Editing
 
 - **Adding cues:** use the Add buttons, or drag audio, video or image files onto the list.
 - **Cues inside a group:** select the group and use the "inside" buttons. **Time in song** sets when each cue fires.
 - **Testing:** **Fire this cue now** in the inspector tests a single cue. On an OSC cue, **Send now** sends just that message.
-- **Saving:** show files (`.showcue`) are JSON. Media paths are stored relative to the show file, so you can move the folder between machines. Each save keeps the previous version as `.showcue.bak`.
+- **Show files:** show files (`.showcue`) are JSON. Media paths are stored relative to the show file, with the absolute path as a fallback, so you can move the folder between machines.
 - **Missing media:** **File › Find Missing Media in Folder…** searches a folder and relinks missing files by name.
 
 ## Video hardware notes
@@ -292,4 +416,4 @@ Each video screen is a normal display output: HDMI, DisplayPort, USB-C, or a dis
 
 ## Licences
 
-ShowCue is MIT licensed. The bundled fixture libraries keep their own licences, which are in `src/fixtures/`: QLC+ (Apache 2.0) and Open Fixture Library (MIT).
+ShowCue is MIT licensed. The bundled fixture libraries keep their own licences, which are in `src/fixtures/`: QLC+ (Apache 2.0) and Open Fixture Library (MIT). The media converter runs a separate ffmpeg program from [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static), which is GPL-licensed. Its source is available from [ffmpeg.org](https://ffmpeg.org).

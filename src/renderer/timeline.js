@@ -344,7 +344,7 @@
     const t = tOf(x) - m.offset;
     if (y < RULER_H) {
       // ruler: jump the running song here (rehearsal), otherwise place the cursor
-      if (inst && editable()) { inst.seek && inst.seek(Math.max(0, t), tl.chase); log(`Jumped to ${fmtT(Math.max(0, t), true)}`); }
+      if (inst && editable()) { inst.seek && inst.seek(Math.max(0, t), tl.chase); if (window.LinkCtl) LinkCtl.emit({ type: 'seek', cueId: inst.cue.id, T: Math.max(0, t), chase: tl.chase }); log(`Jumped to ${fmtT(Math.max(0, t), true)}`); }
       else setCursor(Math.max(0, snap(t, e)));
       tl.drag = { kind: 'cursor', moved: false };
       return;
@@ -521,6 +521,7 @@
     if (live) { live.cancelled = true; live.stop(0); }
     const t = tl.cursor || 0;
     engine.playFrom(m.cue, t, tl.chase);
+    if (window.LinkCtl) LinkCtl.emit({ type: 'playFrom', cueId: m.cue.id, T: t, chase: tl.chase });
     log(`Rehearse ${m.cue.number || ''} from ${fmtT(t, true)}${tl.chase && t > 0 ? ' (lighting chased)' : ''}`, 'in');
     requestDraw();
   }
@@ -583,7 +584,7 @@
     canvas.addEventListener('wheel', onWheel, { passive: false });
     scrollEl.addEventListener('input', () => { tl.view.t0 = Number(scrollEl.value) / 1000; tl.followPausedUntil = performance.now() + 3000; requestDraw(); });
     document.getElementById('tlPlay').onclick = playFromCursor;
-    document.getElementById('tlStop').onclick = () => { const i = liveInst(); if (i) { i.cancelled = true; i.stop(0.3); } };
+    document.getElementById('tlStop').onclick = () => { const i = liveInst(); if (i) stopCueUser(i.cue.id, 0.3); };
     document.getElementById('tlAdd').onclick = () => { const now = instTime(liveInst()); addCueAt(now !== null ? now : tl.cursor || 0); };
     document.getElementById('tlZoomIn').onclick = () => zoomAt(1.5, width() / 2);
     document.getElementById('tlZoomOut').onclick = () => zoomAt(1 / 1.5, width() / 2);

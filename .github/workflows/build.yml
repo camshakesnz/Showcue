@@ -14,7 +14,13 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
       - run: npm install
-      - run: npm run dist:mac
+      # each Mac build carries the ffmpeg for its own chip
+      - run: npm run dist:mac-arm
+        if: runner.os == 'macOS'
+      - run: |
+          rm -rf node_modules/ffmpeg-static
+          npm_config_arch=x64 npm install ffmpeg-static --no-save
+          npm run dist:mac-intel
         if: runner.os == 'macOS'
       - run: npm run dist:win
         if: runner.os == 'Windows'

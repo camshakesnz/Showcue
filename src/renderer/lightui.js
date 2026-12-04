@@ -642,7 +642,7 @@
   function renderPalettesSoon(editor) { clearTimeout(palTimer); palTimer = setTimeout(() => { renderPalCols(); if (editor) renderPalEditor(); }, 150); }
   function countUses(pid) {
     let n = 0;
-    walk(state.show.cues, (c) => { if (c.type === 'light' && JSON.stringify(c.light || {}).includes(pid)) n++; });
+    allCues().forEach((c) => { if (c.type === 'light' && JSON.stringify(c.light || {}).includes(pid)) n++; });
     return n;
   }
 

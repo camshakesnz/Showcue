@@ -489,8 +489,16 @@ class Engine {
   fire(cue) {
     if (!cue || cue.disabled) return null;
     this.router.resumeAll();
-    const inst = this.spawn(cue, null);
-    if (inst.preWait <= 0) inst.begin();
+    let inst = null;
+    try {
+      inst = this.spawn(cue, null);
+      if (inst.preWait <= 0) inst.begin();
+    } catch (e) {
+      // one broken cue must never stop the show
+      this.log(`Cue ${cue.number || cue.name || ''} failed to start: ${e.message}`, 'err');
+      if (inst) { try { inst.finish(); } catch (e2) {} inst.state = 'done'; }
+      inst = null;
+    }
     this.host.changed();
     return inst;
   }
@@ -503,7 +511,7 @@ class Engine {
     this.host.changed();
   }
   fireNext(cue) {
-    const cues = this.host.getCues();
+    const cues = this.host.listOf ? this.host.listOf(cue) : this.host.getCues();
     const i = cues.findIndex((c) => c.id === cue.id);
     for (let j = i + 1; j < cues.length; j++) { if (!cues[j].disabled && !cues[j].manualOnly) { this.fire(cues[j]); return; } }
   }
@@ -515,8 +523,14 @@ class Engine {
   tick() {
     let removed = false;
     for (const inst of this.instances) {
-      if (inst.state === 'prewait') { if (!inst.paused && inst.clock.now() >= inst.preWait) inst.begin(); }
-      else if (inst.state === 'running' && !inst.paused) inst.tick();
+      try {
+        if (inst.state === 'prewait') { if (!inst.paused && inst.clock.now() >= inst.preWait) inst.begin(); }
+        else if (inst.state === 'running' && !inst.paused) inst.tick();
+      } catch (e) {
+        this.log(`Cue ${inst.cue.number || inst.cue.name || ''} error: ${e.message}`, 'err');
+        try { inst.finish(); } catch (e2) {}
+        inst.state = 'done';
+      }
     }
     if (this.instances.some((i) => i.state === 'done')) { this.instances = this.instances.filter((i) => i.state !== 'done'); removed = true; }
     if (removed) this.host.changed();

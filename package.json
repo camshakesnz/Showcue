@@ -9,7 +9,9 @@
   "scripts": {
     "start": "electron .",
     "dist:mac": "electron-builder --mac --arm64 --x64",
-    "dist:win": "electron-builder --win --x64"
+    "dist:win": "electron-builder --win --x64",
+    "dist:mac-arm": "electron-builder --mac --arm64",
+    "dist:mac-intel": "electron-builder --mac --x64"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -18,17 +20,35 @@
   "build": {
     "appId": "nz.co.shakes.showcue",
     "productName": "ShowCue",
-    "files": ["src/**/*", "package.json"],
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
     "afterSign": "scripts/adhoc-sign.js",
     "fileAssociations": [
-      { "ext": "showcue", "name": "ShowCue Show", "role": "Editor" }
+      {
+        "ext": "showcue",
+        "name": "ShowCue Show",
+        "role": "Editor"
+      }
     ],
     "mac": {
       "category": "public.app-category.music",
-      "target": ["dmg"]
+      "target": [
+        "dmg"
+      ]
     },
     "win": {
-      "target": ["nsis", "portable"]
-    }
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
+    ]
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0"
   }
 }

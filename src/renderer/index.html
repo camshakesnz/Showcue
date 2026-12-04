@@ -10,12 +10,15 @@
     <div class="brand">Show<span>Cue</span></div>
     <div id="showTitle" class="show-title">Untitled</div>
     <div class="pills">
-      <span id="pillBackup" class="pill warn hidden" title="Backup mode: this machine sends no OSC">BACKUP · NO OSC</span>
+      <span id="pillBackup" class="pill warn hidden" title="Backup mode: this machine sends no OSC or DMX">BACKUP</span>
+      <span id="pillLink" class="pill hidden" title="Main / backup link">Link</span>
       <span id="pillAudio" class="pill" title="Audio output">Audio: default</span>
       <span id="pillVideo" class="pill" title="Video output">Video: closed</span>
       <span id="pillDmx" class="pill" title="Lighting output">DMX: off</span>
       <span id="pillOscIn" class="pill" title="OSC input for Companion">OSC in: –</span>
       <span id="pillMissing" class="pill bad hidden" title="Media files that can't be found">0 missing</span>
+      <span id="pillUnplayable" class="pill bad hidden" title="Media ShowCue can't play – click to convert">0 can't play</span>
+      <span id="pillCheck" class="pill" title="Pre-show check (Cmd/Ctrl+K)">✓ Check</span>
     </div>
     <div id="clock" class="clock">00:00:00</div>
     <button id="btnMode" class="ghost" title="Edit / Show mode (Cmd/Ctrl+E)">Edit mode</button>
@@ -23,6 +26,7 @@
     <button id="btnSettings" class="ghost" title="Settings & outputs (Cmd/Ctrl+,)">Settings</button>
   </header>
 
+  <div id="linkBanner" class="hidden"></div>
   <section id="gobar">
     <button id="btnGo" class="go" title="GO (Space)">GO</button>
     <div class="standby">
@@ -50,6 +54,7 @@
   </nav>
 
   <div id="tab-cues" class="tabpane">
+  <div id="listTabs"></div>
   <section id="toolbar" class="edit-only">
     <span class="tb-label">Add:</span>
     <button data-add="audio">Audio</button>
@@ -174,6 +179,11 @@
   <script src="engine.js"></script>
   <script src="timeline.js"></script>
   <script src="lightui.js"></script>
-  <script src="app.js"></script>
+  <script src="safety.js"></script>
+<script src="mediacheck.js"></script>
+<script src="preshow.js"></script>
+<script src="feedback.js"></script>
+<script src="linkctl.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
