@@ -111,10 +111,31 @@ ShowCue can run the lights itself over Art-Net or sACN: you patch fixtures, buil
 
 Recording stores values by **group** whenever a whole group has the same values. Cues therefore follow you when you re-patch or change a group.
 
+### Auto-create groups & palettes
+Once fixtures are patched, **Auto-create groups & palettes…** (on the Patch or Palettes tab) builds a starting kit:
+- **Groups:**
+  - All of each fixture type.
+  - Odd/even and left/right halves for types with 4 or more fixtures. Left and right come from the stage plot.
+  - All movers.
+- **Intensity:** Off, 25%, 50%, 75% and Full.
+- **Colours:** Red, Orange, Amber, Yellow, Lime, Green, Cyan, Light Blue, Blue, Lavender, Purple, Magenta, Pink, Warm White, White and Cool White. Each is converted for RGB(W/A), CMY, hue/saturation or colour-wheel fixtures. Wheel fixtures get the nearest colour on the wheel.
+- **Beam:** Narrow, Mid and Wide zoom, set the right way round for each fixture. Also Open, which takes out the gobo, prism and frost.
+- **Position:** Centre.
+- **FX library:** adds any built-in effects the show doesn't have yet.
+
+Run it again after re-patching. It updates the palettes it made itself and never duplicates groups or touches palettes you recorded.
+
 ### Palettes & FX
 - **Palette types:** Intensity, Colour, Position, Beam, plus Presets that hold every attribute. Cues **reference** palettes, so updating a palette updates every cue that uses it.
 - **Colour palettes** also keep a colour. A fixture that wasn't in the palette when it was recorded still gets that colour, converted for its type.
-- **FX:** intensity (pulse, wave, chase, sparkle, flash), position (circle, figure 8, pan/tilt sweep, ballyhoo, fan sweep), colour (rainbow, chase) and beam (zoom breathe). Each has rate (BPM), size, spread, wings and direction. Edit an FX here and every cue that uses it changes too.
+- **FX:**
+  - Intensity: pulse, wave, chase, sparkle, flash and flicker.
+  - Position paths: circle, oval, figure 8, square, triangle, diagonal sweep, pan sweep, tilt sweep, ballyhoo and fan sweep. Tilt size relative to pan squashes or stretches any shape.
+  - Colour: rainbow and chase.
+  - Beam: zoom breathe.
+  - Each has rate (BPM), size, spread, wings and direction.
+  - Edit an FX here and every cue that uses it changes too.
+- **Fanning:** spread offsets each fixture along the effect. At 0 all move together, at 180 alternate fixtures move opposite, and at 360 they're evenly spaced, for chases and waves. Wings mirrors the spread out from the centre. In the Programmer, the Position tab also has Fan pan and Fan tilt for static fans.
 - To apply a tile to the selected fixtures, click it. To edit a tile, turn on **Edit** or Alt-click it.
 
 ### Light cues
@@ -124,6 +145,10 @@ Recording stores values by **group** whenever a whole group has the same values.
 - Cues **track**: values stay until a later cue changes them.
 - **Rehearsing in a timeline:** when you jump or start part-way through, ShowCue replays every earlier light cue instantly, so the stage matches that point in the song.
 - **Load into programmer** brings a cue's contents back into the programmer to edit.
+
+### Hazers, house lights and other independents
+- **Independent fixtures:** tick **Independent** on a fixture in the Patch tab. Block cues and Release then leave it alone.
+- **Button-only cues:** put a haze cue (for example *HZON*: hazer output 40%, fan 60%) and a *HZOFF* cue in the cue list, and tick **Button only**. GO skips button-only cues. Fire them from a Stream Deck button in Companion with `/cue/HZON/start`.
 
 ### Output (Settings)
 - **Send DMX from this computer:** off by default. Turn it on once you're connected to the lighting network.

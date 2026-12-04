@@ -19,11 +19,17 @@
       fx('Sparkle', 'intensity', { wave: 'random', rate: 300, spread: 360 }),
       fx('Flash on the beat', 'intensity', { wave: 'pulse', rate: 120 }),
       fx('Circle', 'position', { path: 'circle', rate: 20, size: 0.15 }),
+      fx('Oval', 'position', { path: 'oval', rate: 18, size: 0.2 }),
       fx('Figure 8', 'position', { path: 'eight', rate: 15, size: 0.2 }),
+      fx('Square', 'position', { path: 'square', rate: 10, size: 0.15 }),
+      fx('Triangle', 'position', { path: 'triangle', rate: 12, size: 0.15 }),
+      fx('Diagonal sweep', 'position', { path: 'diagonal', rate: 12, size: 0.2 }),
       fx('Pan sweep', 'position', { path: 'pan', rate: 15, size: 0.25 }),
       fx('Tilt sweep', 'position', { path: 'tilt', rate: 12, size: 0.2 }),
       fx('Ballyhoo', 'position', { path: 'eight', rate: 25, size: 0.3, spread: 180 }),
       fx('Fan sweep', 'position', { path: 'pan', rate: 12, size: 0.3, spread: 180, wings: 2 }),
+      fx('Circle – fanned', 'position', { path: 'circle', rate: 20, size: 0.15, spread: 360 }),
+      fx('Flicker', 'intensity', { wave: 'square', rate: 600, duty: 0.3 }),
       fx('Rainbow', 'colour', { colours: ['#ff0000', '#ffaa00', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff'], colourMode: 'fade', rate: 10, spread: 360 }),
       fx('Two-colour chase', 'colour', { colours: ['#ff0000', '#0000ff'], colourMode: 'step', rate: 60, spread: 360 }),
       fx('Zoom breathe', 'beam', { attr: 'zoom', wave: 'sine', rate: 15, size: 0.6 })
@@ -133,7 +139,7 @@
       if (pal.byFixture && pal.byFixture[fid]) v = pal.byFixture[fid];
       else if (pal.byType && pal.byType[this.typeKey(inf)]) v = pal.byType[this.typeKey(inf)];
       else if (pal.kind === 'colour' && pal.hex) v = F.colourToAttrs(inf, F.hexToRgb(pal.hex) || { r: 1, g: 1, b: 1 });
-      else if (pal.generic) v = pal.generic;
+      else if (pal.generic) v = Object.fromEntries(Object.entries(pal.generic).map(([a, x]) => [a, typeof x === 'number' && inf.inv && inf.inv[a] ? 1 - x : x]));
       if (!v) return {};
       const out = {};
       for (const [a, x] of Object.entries(v)) if (F.hasAttr(inf, a) && typeof x === 'number') out[a] = x;
@@ -188,11 +194,12 @@
       }
       if (light.block) {
         for (const [fid, inf] of this.info) {
+          if (inf.fix.independent) continue; // hazers, house lights etc. keep their state
           const t = touched.get(fid) || {};
           for (const a of F.attrsOf(inf)) if (t[a] === undefined) { const d = ft(F.ATTR_FEATURE[a] || 'control'); this.setStage(fid, a, inf.def[a] || 0, d); }
         }
       }
-      if (light.block || light.clearFx) this.stageFx.clear();
+      if (light.block || light.clearFx) for (const k of [...this.stageFx.keys()]) { const f = this.info.get(k.split('|')[0]); if (!f || !f.fix.independent) this.stageFx.delete(k); }
       for (const ref of light.fx || []) {
         const def = this.fxDef(ref); if (!def) continue;
         const fids = this.fxTargets(ref.targets);
@@ -216,7 +223,7 @@
       this.emit('stage');
     }
     releaseAll(fade = 0) {
-      for (const [fid, inf] of this.info) for (const a of F.attrsOf(inf)) this.setStage(fid, a, inf.def[a] || 0, F.ATTR_FEATURE[a] === 'intensity' ? fade : 0);
+      for (const [fid, inf] of this.info) if (!inf.fix.independent) for (const a of F.attrsOf(inf)) this.setStage(fid, a, inf.def[a] || 0, F.ATTR_FEATURE[a] === 'intensity' ? fade : 0);
       this.stageFx.clear();
       this.emit('stage');
     }
@@ -394,6 +401,57 @@
       this.emit('palettes');
       return pal;
     }
+    // Create starter groups and palettes from what's patched. Re-running updates palettes of the same name.
+    autoSetup(opts) {
+      const L = this.L, made = { groups: 0, palettes: 0, fx: 0 };
+      const upsert = (kind, name, fields) => {
+        let p = L.palettes.find((x) => x.kind === kind && x.name === name && x.auto);
+        if (!p) { p = { id: nid('p'), kind, name, auto: true, byFixture: {}, byType: {}, number: L.palettes.filter((x) => x.kind === kind).length + 1 }; L.palettes.push(p); made.palettes++; }
+        Object.assign(p, fields);
+        return p;
+      };
+      const types = new Map();
+      for (const [fid, inf] of this.info) { const k = this.typeKey(inf); if (!types.has(k)) types.set(k, []); types.get(k).push(inf); }
+      if (opts.groups) {
+        const exists = (ids) => L.groups.some((g) => g.fixtures.length === ids.length && g.fixtures.every((f, i) => f === ids[i]));
+        const add = (name, infs) => { const ids = infs.map((i) => i.fix.id); if (ids.length && !exists(ids)) { L.groups.push({ id: nid('g'), name, fixtures: ids, auto: true }); made.groups++; } };
+        const byFid = (a, b) => (Number(a.fix.fid) || 0) - (Number(b.fix.fid) || 0);
+        for (const infs of types.values()) {
+          infs.sort(byFid);
+          const nm = (infs[0].profile && infs[0].profile.model) || 'Fixtures';
+          add(`All ${nm}`, infs);
+          if (infs.length >= 4) {
+            add(`${nm} odd`, infs.filter((_, i) => i % 2 === 0));
+            add(`${nm} even`, infs.filter((_, i) => i % 2 === 1));
+            const byX = [...infs].sort((a, b) => (a.fix.x ?? 0) - (b.fix.x ?? 0) || byFid(a, b));
+            const half = Math.floor(byX.length / 2);
+            add(`${nm} left`, byX.slice(0, half)); add(`${nm} right`, byX.slice(byX.length - half));
+          }
+        }
+        const movers = [...this.info.values()].filter((i) => i.params.pan || i.params.tilt).sort(byFid);
+        if (movers.length && types.size > 1) add('All movers', movers);
+        const colour = [...this.info.values()].filter((i) => i.params.red || i.params.cyan || i.params.colorwheel).sort(byFid);
+        if (colour.length && types.size > 1) add('All colour fixtures', colour);
+      }
+      if (opts.intensity) for (const [n, v] of [['Off', 0], ['25%', 0.25], ['50%', 0.5], ['75%', 0.75], ['Full', 1]]) upsert('intensity', n, { generic: { dimmer: v } });
+      if (opts.colours) for (const [n, hex] of opts.colourList) upsert('colour', n, { hex, byFixture: {}, byType: {} });
+      if (opts.beam) {
+        for (const [n, z] of [['Narrow', 0], ['Mid', 0.5], ['Wide', 1]]) upsert('beam', n, { generic: { zoom: z } });
+        // open beam: no gobo, prism, frost, effects – looked up per fixture type
+        const byType = {};
+        for (const [k, infs] of types) {
+          const inf = infs[0], v = {};
+          for (const a of ['gobo', 'gobo2', 'prism', 'frost', 'goborot', 'gobo2rot', 'prismrot']) if (inf.params[a]) { const open = (inf.caps[a] || []).find((c) => c.kind === 'open' || /^(open|no function|off|stop)/i.test(c.label || '')); v[a] = open ? F.slotValue(open) : 0; }
+          if (inf.params.shutter) { const open = (inf.caps.shutter || []).find((c) => c.kind === 'open'); if (open) v.shutter = F.slotValue(open); }
+          if (Object.keys(v).length) byType[k] = v;
+        }
+        if (Object.keys(byType).length) upsert('beam', 'Open (no gobo/prism)', { byType, byFixture: {} });
+      }
+      if (opts.position) upsert('position', 'Centre', { generic: { pan: 0.5, tilt: 0.5 } });
+      if (opts.fx) for (const d of defaultFx()) if (!L.fx.some((x) => x.name === d.name)) { L.fx.push(d); made.fx++; }
+      this.emit('palettes'); this.emit('patch');
+      return made;
+    }
     paletteSwatch(pal) {
       if (pal.kind === 'colour') return pal.hex || '#888888';
       if (pal.kind === 'intensity') { const v = pal.generic ? pal.generic.dimmer : 1; const g = Math.round(40 + 215 * (v || 0)); return `rgb(${g},${g},${g})`; }
@@ -420,10 +478,16 @@
       } else if (d.kind === 'position') {
         const a = sz * 0.5, s = Math.sin(2 * Math.PI * p), c = Math.cos(2 * Math.PI * p);
         let dp = 0, dt = 0;
+        const ratio = Number.isFinite(Number(d.tiltRatio)) && d.tiltRatio !== '' ? Number(d.tiltRatio) : 1; // tilt size relative to pan
         if (d.path === 'circle') { dp = a * s; dt = a * c; }
+        else if (d.path === 'oval') { dp = a * s; dt = a * 0.5 * c; }
         else if (d.path === 'eight') { dp = a * s; dt = a * 0.5 * Math.sin(4 * Math.PI * p); }
+        else if (d.path === 'square') { const q = (p * 4) % 1, side = Math.floor(p * 4); const e = 2 * q - 1; [dp, dt] = [[e, -1], [1, e], [-e, 1], [-1, -e]][side].map((x) => x * a); }
+        else if (d.path === 'triangle') { const side = Math.floor(p * 3), q = (p * 3) % 1; const pts = [[0, 1], [0.87, -0.5], [-0.87, -0.5]]; const A = pts[side], B = pts[(side + 1) % 3]; dp = a * (A[0] + (B[0] - A[0]) * q); dt = a * (A[1] + (B[1] - A[1]) * q); }
+        else if (d.path === 'diagonal') { dp = a * s; dt = a * s; }
         else if (d.path === 'tilt') dt = a * s;
         else dp = a * s;
+        dt *= ratio;
         if (inf.params.pan) vals.pan = F.clamp01((vals.pan ?? 0.5) + dp);
         if (inf.params.tilt) vals.tilt = F.clamp01((vals.tilt ?? 0.5) + dt);
       } else if (d.kind === 'colour') {

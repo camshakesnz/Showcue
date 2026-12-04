@@ -312,7 +312,7 @@ function renderList() {
       <td class="c-ph">${r.depth === 0 && r.topIndex === state.playhead ? '▶' : ''}</td>
       <td class="tnum">${esc(c.number)}</td>
       <td><span class="ttype t-${c.type}">${TYPE_LABEL[c.type] || c.type}</span></td>
-      <td class="c-name-cell">${twist}${color}${esc(c.name)}${c.notes ? ' <span style="color:#f59e0b">✱</span>' : ''}</td>
+      <td class="c-name-cell">${twist}${color}${esc(c.name)}${c.manualOnly ? '<span class="btn-badge" title="Button only – GO skips it">BUTTON</span>' : ''}${c.notes ? ' <span style="color:#f59e0b">✱</span>' : ''}</td>
       <td class="c-target-cell" title="${esc(targetText(c))}">${state.missing.has(c.id) ? '⚠ ' : ''}${esc(targetText(c))}</td>
       <td>${pre}</td>
       <td>${fmt(cueDuration(c))}</td>
@@ -452,14 +452,14 @@ function go() {
   state.lastGo = now;
   const cues = state.show.cues;
   let i = state.playhead;
-  while (i < cues.length && cues[i].disabled) i++;
+  while (i < cues.length && (cues[i].disabled || cues[i].manualOnly)) i++;
   if (i >= cues.length) { log('GO: end of cue list'); return; }
   const cue = cues[i];
   engine.fire(cue);
   log(`GO ${cue.number || ''} ${cue.name}`, 'in');
   // move the playhead past any cues this one will trigger automatically
   let next = i + 1;
-  while (next < cues.length && (cues[next - 1].continueMode !== 'none' || cues[next].disabled)) next++;
+  while (next < cues.length && (cues[next - 1].continueMode !== 'none' || cues[next].disabled || cues[next].manualOnly)) next++;
   setPlayhead(next);
   const b = $('#btnGo'); b.classList.add('flash'); setTimeout(() => b.classList.remove('flash'), 150);
 }
@@ -669,6 +669,7 @@ function renderInspector() {
   if (c.type === 'stop') inspectStop(ins, c);
 
   ins.appendChild(el('<h4>Cue</h4>'));
+  if (!inGroup) ins.appendChild(bindInput(c, 'manualOnly', { type: 'checkbox', label: `Button only – GO skips this cue. Fire it from Companion with /cue/${c.number || 'NUMBER'}/start, or “Fire this cue now”` }));
   if (!inGroup) ins.appendChild(field('After this cue', bindInput(c, 'continueMode', { type: 'select', options: [['none', 'Wait for GO'], ['auto-continue', 'Auto-continue (start next cue at the same time)'], ['auto-follow', 'Auto-follow (start next cue when this one ends)']] })));
   ins.appendChild(field('Notes (shown in the standby box)', bindInput(c, 'notes', { type: 'textarea', after: () => renderStandby() })));
   const sw = el('<div class="swatches"></div>');

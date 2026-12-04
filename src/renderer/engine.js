@@ -484,7 +484,7 @@ class Engine {
   fireNext(cue) {
     const cues = this.host.getCues();
     const i = cues.findIndex((c) => c.id === cue.id);
-    for (let j = i + 1; j < cues.length; j++) { if (!cues[j].disabled) { this.fire(cues[j]); return; } }
+    for (let j = i + 1; j < cues.length; j++) { if (!cues[j].disabled && !cues[j].manualOnly) { this.fire(cues[j]); return; } }
   }
   instancesFor(target) {
     if (!target) return [];

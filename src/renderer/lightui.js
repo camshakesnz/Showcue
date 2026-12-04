@@ -549,7 +549,10 @@
       box.appendChild(field('Acts on', bindInput(fx, 'kind', { type: 'select', options: [['intensity', 'Intensity'], ['position', 'Position (pan/tilt)'], ['colour', 'Colour'], ['beam', 'Beam attribute']], rerender: true, after: () => renderPalettesSoon(true) })));
       if (fx.kind === 'intensity' || fx.kind === 'beam') box.appendChild(field('Waveform', bindInput(fx, 'wave', { type: 'select', options: [['sine', 'Sine (smooth)'], ['square', 'Square (on/off)'], ['pulse', 'Pulse (flash and decay)'], ['chase', 'Chase (one at a time)'], ['saw', 'Saw up'], ['ramp', 'Ramp down'], ['triangle', 'Triangle'], ['random', 'Random (sparkle)']] })));
       if (fx.kind === 'beam') box.appendChild(field('Attribute', bindInput(fx, 'attr', { type: 'select', options: ['zoom', 'focus', 'iris', 'frost', 'goborot', 'prismrot'].map((a) => [a, F.ATTR_LABEL[a]]) })));
-      if (fx.kind === 'position') box.appendChild(field('Path', bindInput(fx, 'path', { type: 'select', options: [['circle', 'Circle'], ['eight', 'Figure 8'], ['pan', 'Pan sweep'], ['tilt', 'Tilt sweep']] })));
+      if (fx.kind === 'position') {
+        box.appendChild(field('Path', bindInput(fx, 'path', { type: 'select', options: [['circle', 'Circle'], ['oval', 'Oval'], ['eight', 'Figure 8'], ['square', 'Square'], ['triangle', 'Triangle'], ['diagonal', 'Diagonal sweep'], ['pan', 'Pan sweep'], ['tilt', 'Tilt sweep']] })));
+        box.appendChild(field('Tilt size relative to pan (1 = same)', bindInput(fx, 'tiltRatio', { type: 'number', step: '0.1', placeholder: '1', allowBlank: true }), 'Below 1 squashes the shape (a circle becomes an oval); 0 makes it pan only.'));
+      }
       if (fx.kind === 'colour') {
         box.appendChild(field('Colours (hex, comma separated)', (() => { const i = document.createElement('input'); i.value = (fx.colours || []).join(', '); i.oninput = () => { fx.colours = i.value.split(/[ ,]+/).filter((x) => F.hexToRgb(x)).map((x) => (x.startsWith('#') ? x : '#' + x)); markDirty(); }; return i; })()));
         box.appendChild(field('Between colours', bindInput(fx, 'colourMode', { type: 'select', options: [['step', 'Snap'], ['fade', 'Fade']] })));
@@ -560,7 +563,7 @@
       if (fx.kind !== 'position' && fx.kind !== 'colour') g.append(field('Duty (square, 0–1)', bindInput(fx, 'duty', { type: 'number', step: '0.05' })));
       g.append(field('Direction', bindInput(fx, 'dir', { type: 'select', options: [['1', 'Forward'], ['-1', 'Reverse']], after: () => { fx.dir = Number(fx.dir); } })));
       box.appendChild(g);
-      box.appendChild(el('<div class="help">Spread 0 = all fixtures together, 360 = evenly spaced across the selection. Changes apply to every cue that uses this FX.</div>'));
+      box.appendChild(el('<div class="help"><b>Fanning:</b> Spread offsets each fixture along the effect – 0 = all in step, 180 = alternate fixtures opposite, 360 = evenly spaced (a chase or a wave). Wings mirrors the spread from the centre (2 = both halves move out from the middle). Changes apply to every cue that uses this FX.</div>'));
       const row = el('<div class="btnrow"></div>');
       row.append(btn('Run on selection', () => lighting.progFxApply(fx.id, ui.fxOver)), btn('Duplicate', () => { const c = { ...JSON.parse(JSON.stringify(fx)), id: nid('fx'), name: fx.name + ' copy' }; L().fx.push(c); markDirty(); ui.palEdit = { type: 'fx', id: c.id }; renderPalettes(); }),
         btn('Delete', () => { if (!confirm(`Delete FX “${fx.name}”? Cues keep a copy of its settings.`)) return; L().fx.splice(L().fx.indexOf(fx), 1); ui.palEdit = null; markDirty(); renderPalettes(); }, 'danger-text'));
@@ -610,6 +613,7 @@
       if (prof) s1.appendChild(field('Mode', bindInput(f, 'mode', { type: 'select', options: prof.modes.map((m) => [m.name, `${m.name} (${m.footprint} ch)`]), after: () => { changed('patch'); renderPatchSoon(true); } })));
       s1.appendChild(bindInput(f, 'invertPan', { type: 'checkbox', label: 'Invert pan', after: () => changed('patch') }));
       s1.appendChild(bindInput(f, 'invertTilt', { type: 'checkbox', label: 'Invert tilt', after: () => changed('patch') }));
+      s1.appendChild(bindInput(f, 'independent', { type: 'checkbox', label: 'Independent – block cues and Release don’t touch it (hazers, house lights)', after: () => changed('patch') }));
       if (prof) {
         s1.appendChild(el(`<div class="help">${esc(prof.manufacturer)} ${esc(prof.model)} · ${esc(prof.source)} profile${inf.virtualDimmer ? ' · no dimmer channel: intensity scales the colour channels' : ''}</div>`));
         const chs = (inf.mode ? inf.mode.channels : []).map((c, i) => `<tr><td>${Number(f.address) + i}</td><td>${esc(c.name)}</td><td>${esc(c.fine ? (F.ATTR_LABEL[c.attr] || c.attr) + ' fine' : F.ATTR_LABEL[c.attr] || c.attr)}</td></tr>`).join('');
@@ -695,6 +699,7 @@
     $('#patchImport').onclick = importProfiles;
     $('#patchCustom').onclick = () => profileEditor(null);
     $('#patchAll').onclick = () => { ui.patchSel = L().fixtures.map((f) => f.id); renderPatch(); };
+    $('#patchAuto').onclick = autoSetupDialog;
   }
   function deleteFixtures(sel) {
     if (!confirm(`Delete ${sel.length} fixture(s)? Cues and palettes lose their values for them.`)) return;
@@ -823,6 +828,32 @@
     }
     if (out.length) markDirty();
     return out;
+  }
+
+  // ---------- auto-create groups & palettes ----------
+  const AUTO_COLOURS = [['Red', '#ff0000'], ['Orange', '#ff6a00'], ['Amber', '#ffaa00'], ['Yellow', '#ffff00'], ['Lime', '#aaff00'], ['Green', '#00ff00'], ['Cyan', '#00ffff'],
+    ['Light Blue', '#7ec8ff'], ['Blue', '#0000ff'], ['Lavender', '#b48cff'], ['Purple', '#8a00ff'], ['Magenta', '#ff00ff'], ['Pink', '#ff5fa8'], ['Warm White', '#ffd9a0'], ['White', '#ffffff'], ['Cool White', '#dfefff']];
+  function autoSetupDialog() {
+    if (!L().fixtures.length) { alert('Patch your fixtures first, then auto-create.'); return; }
+    openModal(`<h2>Auto-create groups &amp; palettes</h2>
+      <div class="help">Builds starter groups and palettes from the fixtures you’ve patched. Colour, intensity and beam palettes work on any fixture type, including ones you patch later. Run it again after re-patching – it updates its own palettes and won’t duplicate groups. Anything you’ve recorded yourself is left alone.</div>
+      <div class="check"><input type="checkbox" id="asG" checked><label for="asG"><b>Groups</b> – all of each fixture type, plus odd / even and left / right halves (from the stage plot) when there are 4 or more, and all movers</label></div>
+      <div class="check"><input type="checkbox" id="asI" checked><label for="asI"><b>Intensity</b> – Off, 25%, 50%, 75%, Full</label></div>
+      <div class="check"><input type="checkbox" id="asC" checked><label for="asC"><b>Colours</b> – converted for RGB, CMY and colour-wheel fixtures (nearest wheel colour)</label></div>
+      <div class="swatches big" id="asCols">${AUTO_COLOURS.map(([n, h], i) => `<label class="swpick" title="${n}"><input type="checkbox" data-i="${i}" checked><span class="swatch" style="background:${h}"></span><span>${n}</span></label>`).join('')}</div>
+      <div class="check"><input type="checkbox" id="asB" checked><label for="asB"><b>Beam</b> – Narrow, Mid, Wide (zoom, the right way round for each fixture) and Open (no gobo, prism or frost)</label></div>
+      <div class="check"><input type="checkbox" id="asP" checked><label for="asP"><b>Position</b> – Centre (record your real positions on site)</label></div>
+      <div class="check"><input type="checkbox" id="asF" checked><label for="asF"><b>FX library</b> – add any missing built-in effects (pulse, chase, wave, sparkle, circle, oval, figure 8, square, sweeps, ballyhoo, rainbow…)</label></div>
+      <div class="modal-actions"><button id="asCancel">Cancel</button><button class="primary" id="asGo">Create</button></div>`, (root) => {
+      $('#asCancel', root).onclick = closeModal;
+      $('#asGo', root).onclick = () => {
+        const colourList = [...root.querySelectorAll('#asCols input')].filter((i) => i.checked).map((i) => AUTO_COLOURS[Number(i.dataset.i)]);
+        const made = lighting.autoSetup({ groups: $('#asG', root).checked, intensity: $('#asI', root).checked, colours: $('#asC', root).checked, colourList, beam: $('#asB', root).checked, position: $('#asP', root).checked, fx: $('#asF', root).checked });
+        markDirty(); closeModal();
+        log(`Auto-created ${made.groups} group(s), ${made.palettes} new palette(s), ${made.fx} FX (existing auto palettes updated)`);
+        if (ui.tab === 'patch') renderPatch(); else setTab('palettes');
+      };
+    });
   }
 
   // ---------- custom profile editor ----------
@@ -1003,6 +1034,7 @@
     $('#selNone').onclick = () => lighting.select([]);
     const gm = $('#progGM'); gm.oninput = () => { lighting.gm = Number(gm.value) / 100; $('#progGMv').textContent = gm.value + '%'; };
     $('#palEditToggle').onclick = () => { ui.palEditMode = !ui.palEditMode; renderPalettes(); };
+    $('#palAuto').onclick = autoSetupDialog;
     lighting.onChange((what) => {
       if (what === 'selection' || what === 'programmer') {
         clearTimeout(progTimer);

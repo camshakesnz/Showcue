@@ -162,7 +162,10 @@
         return o;
       });
       const def = c.getAttribute('Default');
-      chDefs[name] = { name, attr, fine: !!(fine || byteFine), def: def !== null ? +def : undefined, caps };
+      // zoom / focus / iris channels that run "big to small" are flagged so beam palettes work the right way round
+      let inv = /BigSmall|FarNear|MaxToMin/.test(preset);
+      if (!preset && ['zoom', 'iris', 'focus'].includes(attr) && caps.length) inv = /wide|big|large|open|max/i.test(caps[0].label) && !/narrow|small|close|min/i.test(caps[0].label);
+      chDefs[name] = { name, attr, fine: !!(fine || byteFine), def: def !== null ? +def : undefined, caps, inv };
     }
     const phys = kids(root, 'Physical')[0];
     const focusOf = (p) => { const f = p && kids(p, 'Focus')[0]; return f ? { pan: +f.getAttribute('PanMax') || 0, tilt: +f.getAttribute('TiltMax') || 0 } : null; };
@@ -232,7 +235,13 @@
       function slotColours(c) { const s = slotObj(c); return s ? (s.colors || (s.type === 'Open' ? ['#ffffff'] : null)) : null; }
       let pan;
       if ((main === 'Pan' || main === 'Tilt') && mainCap.angleEnd) pan = Math.abs(parseFloat(mainCap.angleEnd) - parseFloat(mainCap.angleStart || 0));
-      return { name, attr, def: def.defaultValue !== undefined ? Math.round(pctOrNum(def.defaultValue)) : undefined, caps: out, range: pan };
+      let inv = false;
+      if (main === 'Zoom' || main === 'BeamAngle') {
+        const a = String(mainCap.angleStart || mainCap.beamAngleStart || ''), b = String(mainCap.angleEnd || mainCap.beamAngleEnd || '');
+        inv = /wide/.test(a) || (/narrow/.test(b)) || (parseFloat(a) > parseFloat(b));
+      }
+      if (main === 'Iris' || main === 'IrisEffect') inv = /open/.test(String(mainCap.openPercentStart || '')) || parseFloat(mainCap.openPercentStart) > parseFloat(mainCap.openPercentEnd);
+      return { name, attr, def: def.defaultValue !== undefined ? Math.round(pctOrNum(def.defaultValue)) : undefined, caps: out, range: pan, inv };
     }
     const avail = fx.availableChannels || {};
     const lookup = {};
@@ -282,7 +291,7 @@
         if (d.fineByte && d.fineByte > 1) { d.attr = 'other'; d.fine = false; }
         chans.push(d);
       }
-      return { name: md.name, channels: linkFine(chans.map((c) => finishChannel({ name: c.name, attr: c.attr, fine: !!c.fine, def: c.def, caps: c.caps || [] }))) };
+      return { name: md.name, channels: linkFine(chans.map((c) => finishChannel({ name: c.name, attr: c.attr, fine: !!c.fine, def: c.def, caps: c.caps || [], ...(c.inv ? { inv: true } : {}) }))) };
     });
     return finishProfile({ key, source: 'OFL', manufacturer: manufacturerName || '', model: fx.name, type: (fx.categories || [])[0] || '', panRange, tiltRange, modes });
   }
@@ -381,7 +390,7 @@
   // Returns { fix, profile, mode, params: {attr: [{c, f}]}, chans: [...], def: {attr: 0..1}, virtualDimmer }
   function compile(fix, profile) {
     const mode = profile && (profile.modes.find((m) => m.name === fix.mode) || profile.modes[0]);
-    const out = { fix, profile, mode, params: {}, caps: {}, def: {}, chans: [], virtualDimmer: false, uni: Number(fix.universe) || 1 };
+    const out = { fix, profile, mode, params: {}, caps: {}, def: {}, inv: {}, chans: [], virtualDimmer: false, uni: Number(fix.universe) || 1 };
     if (!mode) return out;
     const base = (Number(fix.address) || 1) - 1;
     mode.channels.forEach((ch, i) => {
@@ -389,7 +398,7 @@
       if (ch.fine) return;
       const fineIdx = mode.channels.findIndex((o) => o.fine && o.coarse === i);
       (out.params[ch.attr] = out.params[ch.attr] || []).push({ c: base + i, f: fineIdx >= 0 ? base + fineIdx : -1, ch: i });
-      if (!out.caps[ch.attr]) out.caps[ch.attr] = ch.caps || [];
+      if (!out.caps[ch.attr]) { out.caps[ch.attr] = ch.caps || []; if (ch.inv) out.inv[ch.attr] = true; }
       if (out.def[ch.attr] === undefined) out.def[ch.attr] = (ch.def || 0) / 255;
     });
     if (!out.params.dimmer && (out.params.red || out.params.white || out.params.cyan || out.params.amber || out.params.uv)) {

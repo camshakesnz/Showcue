@@ -252,6 +252,10 @@ button.on { border-color: var(--accent); color: var(--accent); }
 table.pe input, table.pe select, table.pe textarea { font-size: 12px; padding: 3px 5px; }
 table.pe textarea { min-height: 30px; width: 260px; }
 
+.swpick { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dim); margin-right: 8px; }
+.swpick input { width: auto; }
+.btn-badge { font-size: 9px; font-weight: 700; color: #111; background: #94a3b8; border-radius: 3px; padding: 1px 4px; margin-left: 6px; vertical-align: 1px; }
+
 /* Settings: outputs */
 .out-row { display: grid; grid-template-columns: 34px 70px 90px 160px 1fr 90px 32px; gap: 6px; margin-bottom: 5px; align-items: center; }
 .out-head { font-size: 11px; color: var(--dim); }
