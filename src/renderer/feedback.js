@@ -7,7 +7,44 @@ const Feedback = {
   lastFull: 0,
 
   dests() { return (state.settings.feedback || []).filter((d) => d.enabled !== false && d.host && Number(d.port)); },
-  init() { setInterval(() => { try { this.tick(); } catch (e) {} }, 250); },
+  init() {
+    setInterval(() => { try { this.tick(); } catch (e) {} }, 250);
+    setInterval(() => { try { this.moduleTick(); } catch (e) {} }, 100);
+    setInterval(() => { try { this.pushCatalog(); } catch (e) {} }, 1000);
+  },
+
+  // ---- ShowCue Companion module (control connection) ----
+  modSent: {},
+  catalogJson: '',
+  moduleTick() {
+    if (!state.show) return;
+    const v = this.values();
+    v.running = [...new Set(engine.instances.filter((i) => i.live && !i.parent).map((i) => String(i.cue.number || '')).filter(Boolean))].join('|');
+    v.running_ids = [...new Set(engine.instances.filter((i) => i.live).map((i) => i.cue.id))].join('|');
+    v.list_id = activeList().id;
+    v.role = state.settings.backupMode ? 'backup' : 'main';
+    v.show_mode = state.mode === 'show' ? '1' : '0';
+    v.standby_list_ids = state.show.lists.map((l) => { const c = l.cues[playheadOf(l)]; return l.id + ':' + (c ? c.id : ''); }).join('|');
+    const diff = {};
+    for (const [k, val] of Object.entries(v)) if (this.modSent[k] !== val) { diff[k] = val; this.modSent[k] = val; }
+    if (Object.keys(diff).length) window.api.cmodState(diff);
+  },
+  pushCatalog() {
+    if (!state.show) return;
+    const cues = [];
+    state.show.lists.forEach((l) => walk(l.cues, (c, parent) => {
+      if (!c.number && parent) return;
+      cues.push({ id: c.id, number: String(c.number || ''), name: String(c.name || ''), type: c.type, list: l.id, top: !parent, manual: !!c.manualOnly, color: c.color || '' });
+    }));
+    const show = {
+      title: String(state.show.title || ''),
+      lists: state.show.lists.map((l, i) => ({ id: l.id, name: l.name, index: i + 1 })),
+      cues,
+      buttons: showButtons().items.map((b, i) => ({ index: i + 1, label: b.label || '', color: b.color || '', action: b.action, cue: b.cue || '' }))
+    };
+    const j = JSON.stringify(show);
+    if (j !== this.catalogJson) { this.catalogJson = j; window.api.cmodShow(show); }
+  },
   refreshAll() { this.sent.clear(); },
 
   values() {

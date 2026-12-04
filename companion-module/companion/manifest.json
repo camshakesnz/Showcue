@@ -1,0 +1,28 @@
+{
+	"$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+	"type": "connection",
+	"id": "showcue",
+	"name": "ShowCue",
+	"shortname": "showcue",
+	"description": "Control ShowCue: GO, cues, cue lists, button panel, clears, lighting – with live standby, countdown and button feedback",
+	"version": "0.0.0",
+	"license": "MIT",
+	"repository": "git+https://github.com/camshakesnz/Showcue.git",
+	"bugs": "https://github.com/camshakesnz/Showcue/issues",
+	"maintainers": [
+		{
+			"name": "Cameron Shakes",
+			"email": "cameron@shakes.co.nz"
+		}
+	],
+	"runtime": {
+		"type": "node22",
+		"api": "nodejs-ipc",
+		"apiVersion": "0.0.0",
+		"entrypoint": "../src/main.js"
+	},
+	"legacyIds": [],
+	"manufacturer": "ShowCue",
+	"products": ["ShowCue"],
+	"keywords": ["cue", "playback", "qlab", "theatre", "show control", "lighting", "audio", "video"]
+}

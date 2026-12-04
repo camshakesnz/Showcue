@@ -30,6 +30,7 @@ It runs on macOS and Windows.
 - [Audio outputs](#audio-outputs)
 - [Button panel](#button-panel)
 - [Lighting](#lighting)
+- [Companion module](#companion-module)
 - [Remote control (OSC)](#remote-control-osc)
 - [Feedback to Companion](#feedback-to-companion)
 - [Main and backup machines](#main-and-backup-machines)
@@ -284,6 +285,30 @@ In **Settings › Lighting**:
 - Output runs at 40 Hz with 16-bit channel support.
 - A machine in backup mode never sends DMX.
 
+## Companion module
+
+The easiest way to control ShowCue from a Stream Deck is the **ShowCue module for Bitfocus Companion**, in `companion-module/`. It needs Companion 4.3 or newer.
+
+1. **Install:** in Companion, open **Modules**, choose **Import module package**, and pick `showcue-<version>.tgz`. The file is built by `npm run package` in `companion-module/`, or by the GitHub Actions build.
+2. **Connect:** add a **ShowCue** connection and enter the ShowCue computer's IP address, shown in ShowCue's Settings. If you have a backup machine, add its address too.
+3. **Set up keys:** drag presets onto your buttons.
+
+What the module gives you:
+
+- **Automatic setup:** it reads the show itself. Cue lists, cues and the button panel appear in its dropdowns and presets, and update when you edit or open another show.
+- **Presets:**
+  - GO with the standby cue on the key, standby next/previous, pause, stop and PANIC.
+  - A countdown that turns red for the last 15 s, and a standby notes display.
+  - Clear audio and video, blackout, release lights, and DMX on/off.
+  - Every button-panel button, in its own colour and lit while it's on.
+  - GO for each cue list.
+  - Button-only cues as toggles.
+  - Every cue, green while it's running and yellow on standby.
+- **Feedback and variables:** all the values listed under [Feedback to Companion](#feedback-to-companion), with no custom variables to create.
+- **Main and backup:** commands go to both machines, and the backup ignores them while it's following the main. If the main drops out, feedback comes from the backup.
+
+ShowCue listens for the module on **TCP port 53001**, which you can change in Settings. The protocol is newline-delimited JSON: the module sends `{"cmd":"osc","address":"/go","args":[]}` using the same addresses as OSC in. ShowCue replies with `hello`, `show` (lists, cues and buttons) and `state` messages.
+
 ## Remote control (OSC)
 
 ShowCue listens for OSC over UDP on the **OSC in** port (default 53000). In Bitfocus Companion, use the *Generic OSC* module pointed at this machine's IP address.
@@ -299,6 +324,7 @@ ShowCue listens for OSC over UDP on the **OSC in** port (default 53000). In Bitf
 | `/cue/<n>/go` | Set the standby cue to *n* and GO |
 | `/cue/<n>/start` | Fire cue *n* without moving the standby cue |
 | `/cue/<n>/stop` | Stop cue *n* |
+| `/cue/<n>/toggle` | Stop cue *n* if it's running, otherwise fire it (optional fade argument) |
 | `/button/<N>` | Press button *N* on the button panel |
 | `/action/clear-audio`, `/action/clear-video`, `/action/clear-all` | Clear audio, video and slides, or both. An optional number argument sets the fade in seconds. |
 | `/action/pause`, `/action/panic` | Pause/resume all; panic |
@@ -318,7 +344,7 @@ Add the console as an **OSC destination**, then use OSC cues. For example, on a 
 
 ## Feedback to Companion
 
-ShowCue can send its state back to Companion, so Stream Deck keys show the standby cue, a countdown and which buttons are on. Set this up in **Settings › Feedback to Companion**.
+ShowCue can send its state back to Companion, so Stream Deck keys show the standby cue, a countdown and which buttons are on. With the [Companion module](#companion-module) this is automatic. Without it, set it up in **Settings › Feedback to Companion**.
 
 **Companion variables mode:**
 - **Where it sends:** Companion's OSC listener (Settings › Protocols › OSC, port 12321).

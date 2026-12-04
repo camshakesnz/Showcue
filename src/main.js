@@ -13,6 +13,7 @@ const media = require('./media');
 const { AppLog } = require('./applog');
 const { Link } = require('./link');
 const decklink = require('./decklink');
+const { ControlApi } = require('./controlapi');
 const { execFile } = require('child_process');
 const dmx = new DmxOutput();
 
@@ -35,7 +36,7 @@ let btnWin = null;
 let isDirty = false;
 let pendingOpenPath = null;
 let appState = { mode: 'edit', running: false, showPath: null };
-let applog = null, recovery = null, templates = null, link = null;
+let applog = null, recovery = null, templates = null, link = null, control = null;
 let crashedLastTime = false, rendererRestarts = 0, sleepBlocker = null;
 const lockFile = () => path.join(app.getPath('userData'), 'running.lock');
 const logLine = (s) => { if (applog) applog.write(s); };
@@ -64,7 +65,9 @@ const defaultSettings = {
   linkAutoTakeover: false,
   linkCorrect: true,
   feedback: [],
-  defaultTemplate: ''
+  defaultTemplate: '',
+  controlPort: 53001,
+  controlEnabled: true
 };
 function loadSettings() {
   try { return { ...defaultSettings, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) }; }
@@ -356,6 +359,7 @@ function registerIpc() {
     settings = { ...settings, ...patch };
     saveSettings();
     if (before.oscInPort !== settings.oscInPort || before.oscInEnabled !== settings.oscInEnabled) startOscIn();
+    if (before.controlPort !== settings.controlPort || before.controlEnabled !== settings.controlEnabled) control.start(Number(settings.controlPort) || 53001, settings.controlEnabled !== false);
     applyDmxSettings();
     return settings;
   });
@@ -439,6 +443,10 @@ function registerIpc() {
       try { oscOut.send(osc.encode(m.address, m.args || []), Number(m.port), m.host); } catch (err) {}
     }
   });
+  // Companion module connection
+  ipcMain.on('cmod:show', (e, show) => control.setShow(show));
+  ipcMain.on('cmod:state', (e, values) => control.setState(values));
+  ipcMain.handle('cmod:status', () => ({ ...control.status, clients: control.count() }));
   // main/backup link
   ipcMain.handle('link:configure', (e, cfg) => link.configure(cfg));
   ipcMain.on('link:send', (e, { msg, repeat }) => link.send(msg, repeat));
@@ -562,6 +570,11 @@ else {
     recovery = new showfiles.Recovery(path.join(app.getPath('userData'), 'Recovery'));
     templates = new showfiles.Templates(path.join(app.getPath('userData'), 'Templates'));
     link = new Link({ onMessage: (msg, from) => { if (mainWin) mainWin.webContents.send('link:message', { msg, from }); }, onStatus: (st) => { if (mainWin) mainWin.webContents.send('link:status', st); } });
+    control = new ControlApi({
+      onCommand: (address, args, from) => { if (mainWin) mainWin.webContents.send('osc:in', { address, args, from: 'Companion ' + from }); },
+      log: logLine,
+      info: () => ({ version: app.getVersion(), hostname: os.hostname(), role: settings.backupMode ? 'backup' : 'main' })
+    });
     crashedLastTime = fs.existsSync(lockFile());
     try { fs.writeFileSync(lockFile(), String(process.pid)); } catch (e) {}
     logLine(`---- ShowCue ${app.getVersion()} started on ${os.hostname()}${crashedLastTime ? ' (previous session did not close cleanly)' : ''}`);
@@ -574,6 +587,7 @@ else {
     buildMenu();
     createMainWindow();
     startOscIn();
+    control.start(Number(settings.controlPort) || 53001, settings.controlEnabled !== false);
     applyDmxSettings();
     // stop the computer and its displays sleeping while ShowCue is open
     sleepBlocker = powerSaveBlocker.start('prevent-display-sleep');

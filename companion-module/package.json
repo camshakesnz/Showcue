@@ -1,0 +1,28 @@
+{
+	"name": "showcue",
+	"version": "1.0.0",
+	"description": "Bitfocus Companion module for ShowCue – cue player and lighting controller",
+	"main": "src/main.js",
+	"type": "module",
+	"scripts": {
+		"format": "prettier -w .",
+		"package": "companion-module-build",
+		"test": "node test/test.js"
+	},
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/camshakesnz/Showcue.git"
+	},
+	"engines": {
+		"node": "^22.20"
+	},
+	"dependencies": {
+		"@companion-module/base": "~2.0.4"
+	},
+	"devDependencies": {
+		"@companion-module/tools": "^3.2.1",
+		"prettier": "^3.8.1"
+	},
+	"prettier": "@companion-module/tools/.prettierrc.json"
+}

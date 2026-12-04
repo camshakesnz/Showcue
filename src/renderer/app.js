@@ -1252,7 +1252,11 @@ async function openSettings() {
       <div class="field"><label>OSC in port (Companion → ShowCue)</label><input id="setOscPort" type="number" value="${s.oscInPort}"></div>
       <div class="field"><label>&nbsp;</label><div class="check"><input type="checkbox" id="setOscOn" ${s.oscInEnabled ? 'checked' : ''}><label for="setOscOn">Listen for OSC commands</label></div></div>
     </div>
-    <div class="help">This computer’s address: ${ips}. In Companion, add a <b>Generic OSC</b> connection to that address and port. <span class="link" id="setOscHelp">List of commands</span></div>
+    <div class="row2">
+      <div class="field"><label>Companion module port (ShowCue module → ShowCue)</label><input id="setCtlPort" type="number" value="${Number(s.controlPort) || 53001}"></div>
+      <div class="field"><label>&nbsp;</label><div class="check"><input type="checkbox" id="setCtlOn" ${s.controlEnabled !== false ? 'checked' : ''}><label for="setCtlOn">Allow the ShowCue Companion module to connect</label></div></div>
+    </div>
+    <div class="help">This computer’s address: ${ips}. In Companion, add the <b>ShowCue</b> connection and enter that address – it finds your cue lists, cues and buttons and offers ready-made buttons. (Or use a <b>Generic OSC</b> connection to the OSC port. <span class="link" id="setOscHelp">List of commands</span>)</div>
     <h4>This show</h4>
     <div class="field"><label>Show title</label><input id="setTitle" value="${esc(state.show.title)}"></div>
     <div class="row2">
@@ -1369,6 +1373,8 @@ async function openSettings() {
     });
     $('#setOscPort', root).onchange = (e) => applySettings({ oscInPort: Number(e.target.value) || 53000 });
     $('#setOscOn', root).onchange = (e) => applySettings({ oscInEnabled: e.target.checked });
+    $('#setCtlPort', root).onchange = (e) => applySettings({ controlPort: Number(e.target.value) || 53001 });
+    $('#setCtlOn', root).onchange = (e) => applySettings({ controlEnabled: e.target.checked });
     $('#setTitle', root).oninput = (e) => { state.show.title = e.target.value; markDirty(); };
     $('#setGuard', root).oninput = (e) => { sh.goGuard = Number(e.target.value) || 0; markDirty(); };
     $('#setPanic', root).oninput = (e) => { sh.panicFade = Number(e.target.value) || 0; markDirty(); };
@@ -1595,6 +1601,7 @@ window.api.onOscIn(({ address, args, from }) => {
   } else if (m) {
     const num = decodeURIComponent(m[1]);
     if (m[2] === 'start') fireByNumber(num, false);
+    else if (m[2] === 'toggle') runAction({ action: 'cue-toggle', cue: num, fade: Number(args[0]) || 0 });
     else if (m[2] === 'go') fireByNumber(num, true);
     else if (m[2] === 'stop' || m[2] === 'hardStop' || m[2] === 'panic') {
       const fade = m[2] === 'stop' ? 0.5 : m[2] === 'panic' ? 1.5 : 0;
