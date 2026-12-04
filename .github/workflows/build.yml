@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+    # Also build (without releasing) when the build itself changes, so packaging is proven before a release
+    branches: [main]
+    paths: ['.github/workflows/build.yml', 'native/**', 'scripts/stage-decklink.js', 'package.json']
 jobs:
   build:
     strategy:
@@ -13,26 +16,53 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      # Windows: the DeckLink addon needs MIDL from the Visual Studio developer tools on PATH
+        with: { node-version: 22 }
+      # Windows: the DeckLink addon needs MIDL and the compiler from the Visual Studio developer tools
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
       - run: npm install
-      - name: DeckLink addon built?
+      # DeckLink is compiled explicitly (not left to npm, which silently skips an optional package that
+      # fails to build), and the job stops if it doesn't build or load.
+      - name: Build DeckLink addon
         shell: bash
-        run: node -e "try{console.log('DeckLink addon OK', require('showcue-decklink').info())}catch(e){console.log('::warning::DeckLink addon not built – this build will have no DeckLink output:', e.message)}"
-      # Apple Silicon build: arm64 addon + arm64 ffmpeg
+        working-directory: native/decklink
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npx node-gyp rebuild
+      - name: Stage DeckLink addon
+        run: node scripts/stage-decklink.js ${{ runner.os == 'macOS' && 'arm64' || 'x64' }}
+
+      # Apple Silicon build
       - run: npm run dist:mac-arm
         if: runner.os == 'macOS'
       # Intel build: rebuild the addon and fetch ffmpeg for x64
-      - run: |
+      - name: Intel build
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
           rm -rf node_modules/ffmpeg-static
           npm_config_arch=x64 npm install ffmpeg-static --no-save
-          (cd node_modules/showcue-decklink && npx node-gyp rebuild --arch=x64) || echo "::warning::x64 DeckLink addon failed"
+          (cd native/decklink && npx node-gyp rebuild --arch=x64)
+          node scripts/stage-decklink.js x64
           npm run dist:mac-intel
-        if: runner.os == 'macOS'
       - run: npm run dist:win
         if: runner.os == 'Windows'
+
+      - name: Check DeckLink is inside every packaged app
+        shell: bash
+        run: |
+          set -e
+          found=$(find dist -path '*app.asar.unpacked*' -name showcue_decklink.node)
+          echo "$found"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            for d in dist/mac-arm64 dist/mac; do
+              f=$(find "$d" -path '*app.asar.unpacked*' -name showcue_decklink.node | head -1)
+              [ -n "$f" ] || { echo "::error::No DeckLink addon in $d"; exit 1; }
+              echo "$d: $(lipo -archs "$f")"
+            done
+          else
+            echo "$found" | grep -q win-unpacked || { echo "::error::No DeckLink addon in the Windows app"; exit 1; }
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ShowCue-${{ runner.os }}
