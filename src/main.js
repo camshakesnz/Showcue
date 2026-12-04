@@ -18,6 +18,7 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWin = null;
 const outWins = new Map(); // screen number (1-3) -> BrowserWindow
+let btnWin = null;
 let isDirty = false;
 let pendingOpenPath = null;
 let oscIn = null;
@@ -153,6 +154,7 @@ function createMainWindow() {
         }
         await new Promise((r) => setTimeout(r, 2500));
         fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'main.png'), (await mainWin.webContents.capturePage()).toPNG());
+        if (btnWin) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'buttons.png'), (await btnWin.webContents.capturePage()).toPNG());
         for (const [n, w] of outWins) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, `output${n}.png`), (await w.webContents.capturePage()).toPNG());
       } catch (e) { console.log('snapshot failed', e); }
       app.exit(0);
@@ -199,6 +201,21 @@ function openOutput(screenNo, displayId) {
   return { screen: screenNo, id: d.id, label: d.label || `${d.bounds.width}×${d.bounds.height}`, primary: isPrimary };
 }
 
+function openButtons() {
+  if (btnWin) { btnWin.show(); btnWin.focus(); return; }
+  const b = settings.buttonsBounds || {};
+  btnWin = new BrowserWindow({
+    width: b.width || 520, height: b.height || 360, x: b.x, y: b.y, minWidth: 240, minHeight: 160,
+    title: 'ShowCue Buttons', backgroundColor: '#14161a', alwaysOnTop: settings.buttonsOnTop !== false, autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false }
+  });
+  btnWin.setMenuBarVisibility(false);
+  btnWin.loadURL(`${SCHEME}://local/ui/buttons.html`);
+  const keep = () => { if (btnWin) { settings.buttonsBounds = btnWin.getBounds(); saveSettings(); } };
+  btnWin.on('moved', keep); btnWin.on('resized', keep);
+  btnWin.on('closed', () => { btnWin = null; });
+}
+
 // ---------- menu ----------
 function buildMenu() {
   const send = (cmd) => () => mainWin && mainWin.webContents.send('menu', cmd);
@@ -224,6 +241,8 @@ function buildMenu() {
     { label: 'Show', submenu: [
       { label: 'Settings & Outputs…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
       { label: 'Open Video Output', accelerator: 'CmdOrCtrl+Shift+O', click: send('open-output') },
+      { label: 'Button Panel', accelerator: 'CmdOrCtrl+B', click: () => openButtons() },
+      { label: 'Edit Buttons…', click: send('edit-buttons') },
       { type: 'separator' },
       { label: 'Companion / OSC Commands…', click: send('help-osc') }
     ] },
@@ -369,6 +388,13 @@ function registerIpc() {
     }
   });
   ipcMain.on('output:event', (e, ev) => { if (mainWin) mainWin.webContents.send('output:event', ev); });
+  // button panel: layout/state from the main window, presses back to it
+  ipcMain.on('buttons:open', () => openButtons());
+  ipcMain.on('buttons:push', (e, data) => { if (btnWin) btnWin.webContents.send('buttons:data', data); });
+  ipcMain.on('buttons:hello', () => { if (mainWin) mainWin.webContents.send('buttons:hello'); });
+  ipcMain.on('buttons:press', (e, i) => { if (mainWin) mainWin.webContents.send('buttons:press', i); });
+  ipcMain.on('buttons:edit', () => { if (mainWin) { mainWin.focus(); mainWin.webContents.send('menu', 'edit-buttons'); } });
+  ipcMain.on('buttons:ontop', (e, v) => { settings.buttonsOnTop = !!v; saveSettings(); if (btnWin) btnWin.setAlwaysOnTop(!!v); });
 }
 
 // ---------- app lifecycle ----------

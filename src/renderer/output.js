@@ -5,17 +5,21 @@ const ident = document.getElementById('ident');
 const layers = new Map(); // id -> {el, kind, fade, end, start, loop}
 let z = 1;
 let sinkId = 'default';
+const router = new AudioRouter();
+// volume goes through a Web Audio gain when the sound is routed to an output
+const getVol = (l) => (l.gain ? l.gain.gain.value : l.el.volume);
+const setVol = (l, v) => { if (l.gain) l.gain.gain.value = v; else l.el.volume = v; };
 
 const SCREEN = Number(new URLSearchParams(location.search).get('screen')) || 1;
 const send = (ev) => window.api.outputEvent({ ...ev, screen: SCREEN });
 
 function animate(layer, prop, to, duration, done) {
   const el = layer.el;
-  const from = prop === 'opacity' ? parseFloat(el.style.opacity || '0') : el.volume;
+  const from = prop === 'opacity' ? parseFloat(el.style.opacity || '0') : getVol(layer);
   if (layer.anim && layer.anim[prop]) clearInterval(layer.anim[prop]);
   layer.anim = layer.anim || {};
   if (!duration || duration <= 0) {
-    if (prop === 'opacity') el.style.opacity = String(to); else el.volume = clamp(to);
+    if (prop === 'opacity') el.style.opacity = String(to); else setVol(layer, clamp(to));
     if (done) done();
     return;
   }
@@ -23,7 +27,7 @@ function animate(layer, prop, to, duration, done) {
   layer.anim[prop] = setInterval(() => {
     const k = Math.min(1, (performance.now() - t0) / (duration * 1000));
     const v = from + (to - from) * k;
-    if (prop === 'opacity') el.style.opacity = String(v); else el.volume = clamp(v);
+    if (prop === 'opacity') el.style.opacity = String(v); else setVol(layer, clamp(v));
     if (k >= 1) { clearInterval(layer.anim[prop]); layer.anim[prop] = null; if (done) done(); }
   }, 16);
 }
@@ -35,6 +39,7 @@ function removeLayer(id) {
   if (layer.anim) Object.values(layer.anim).forEach((t) => t && clearInterval(t));
   if (layer.timer) clearInterval(layer.timer);
   if (layer.kind === 'video') { try { layer.el.pause(); layer.el.removeAttribute('src'); layer.el.load(); } catch (e) {} }
+  if (layer.gain) { try { layer.gain.disconnect(); layer.src.disconnect(); } catch (e) {} }
   layer.el.remove();
   layers.delete(id);
   send({ type: 'ended', id });
@@ -61,8 +66,19 @@ function play(cmd) {
   el.playsInline = true;
   layer.audio = !cmd.audioScreen || cmd.audioScreen === SCREEN;
   el.muted = !layer.audio; // only one screen plays a video's sound
-  el.volume = cmd.fadeIn > 0 ? 0 : clamp(cmd.volume ?? 1);
-  if (el.setSinkId && sinkId && sinkId !== 'default') el.setSinkId(sinkId).catch(() => {});
+  if (layer.audio && cmd.audio) {
+    // route the video's sound to its audio output (device + channels)
+    try {
+      el.crossOrigin = 'anonymous';
+      const bus = router.busFor(cmd.audio);
+      layer.src = bus.ctx.createMediaElementSource(el);
+      layer.gain = bus.ctx.createGain();
+      layer.src.connect(layer.gain); layer.gain.connect(bus.node);
+      router.resumeAll();
+    } catch (e) { layer.gain = null; }
+  }
+  setVol(layer, cmd.fadeIn > 0 ? 0 : clamp(cmd.volume ?? 1));
+  if (!layer.gain && el.setSinkId && sinkId && sinkId !== 'default') el.setSinkId(sinkId).catch(() => {});
   el.onerror = () => { send({ type: 'error', id: cmd.id, message: 'Could not play video' }); removeLayer(cmd.id); };
   el.onloadedmetadata = () => {
     if (layer.start || cmd.offset) el.currentTime = layer.start + (cmd.offset || 0);

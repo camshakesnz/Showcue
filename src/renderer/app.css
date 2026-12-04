@@ -270,6 +270,14 @@ table.pe textarea { min-height: 30px; width: 260px; }
 .typerow button { padding: 2px 7px; font-size: 11px; }
 #progDmx.live { background: #14532d; border-color: var(--go); color: #fff; }
 
+.aout-row { display: grid; grid-template-columns: 1fr 1.6fr 110px auto 32px; gap: 6px; margin-bottom: 5px; align-items: center; }
+
+.btn-row { display: grid; grid-template-columns: 1.3fr 44px 1.6fr 0.8fr 70px auto; gap: 6px; margin-bottom: 5px; align-items: center; }
+.btn-row input[type=color] { padding: 0; height: 28px; }
+.btn-head { font-size: 11px; color: var(--dim); }
+.bctl { display: flex; gap: 3px; }
+.bctl button { padding: 3px 7px; font-size: 11px; }
+
 /* Settings: outputs */
 .out-row { display: grid; grid-template-columns: 34px 70px 90px 160px 1fr 90px 32px; gap: 6px; margin-bottom: 5px; align-items: center; }
 .out-head { font-size: 11px; color: var(--dim); }

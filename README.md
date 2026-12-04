@@ -20,7 +20,7 @@ The first time ShowCue sends or receives OSC, macOS asks to allow **incoming con
 
 ## First-time setup (Show › Settings & Outputs, or Cmd+,)
 
-- **Audio output:** pick the interface that feeds the TF. Video sound goes to the same output.
+- **Audio outputs:** the show has named outputs (it starts with just **Main**). Add more, such as *Video sound*, *MC sting* or *Foldback*. On each Mac, map every output to an interface and either a channel pair or one mono channel; **Test** plays a tone there. The names are saved in the show and the device mapping is saved per Mac, so the same show file works on main and backup with different interfaces. Each audio cue picks an **Audio output**, and each video cue picks where its sound goes (**Sound to**). Anything without a choice uses Main.
 - **Video screens:** set up to 3 outputs, for example Projector, LED wall and Side screens. Give each a name and a display, then click **Open**. ShowCue remembers them and reopens them at launch. **Identify** shows the screen's number and name on that display.
 - **Backup machine:** tick this on the second Mac. It then plays everything but sends no OSC.
 - **OSC in:** port 53000. The Settings window shows this Mac's IP address for Companion.
@@ -51,7 +51,19 @@ How each item is laid out:
 - **Without Replace:** the new cue layers on top.
 - **Stills:** stay up until they're replaced, stopped, or their "Show for" time runs out.
 - **Videos:** clear when they finish, unless **Loop** or **Hold last frame** is on.
-- **Clearing the screens:** use a **Stop** cue set to **All video & slides**.
+- **Clearing the screens:** use a **Stop** cue set to **All video & slides**, or the **Clear video** button.
+- **Logo or holding slide:** make a still cue, tick **Button only** so GO skips it, and put a **Fire / stop (toggle)** button on the button panel for it.
+
+## Button panel (Show › Button Panel, Cmd/Ctrl+B)
+
+This is a small separate window of big buttons. It can stay on top, sit on a touch screen, or go beside the cue list. Set it up with **Show › Edit Buttons…**. **Add starter set** gives you GO, Clear audio, Clear video, Panic, Blackout, Release lights, DMX on/off and Pause.
+
+- **Actions:** fire a cue, fire/stop a cue (toggle), stop a cue, GO, standby next or previous, clear audio, clear video and slides, clear both, pause/resume, panic, blackout, release lights, and DMX on/off.
+- **Fade:** clear, stop and release actions take an optional fade time in seconds.
+- **Highlights:** a button lights up while its cue is running, or while blackout, DMX or pause is on.
+- **Keys:** with the window focused, number keys 1–9 press the first nine buttons.
+- **Companion:** every button can also be pressed with `/button/N`.
+- **Typical uses:** hazer on/off and house lights (as independent light cues), the logo slide, walk-in music.
 
 ## Running the show
 
@@ -158,7 +170,11 @@ Run it again after re-patching. It updates the palettes it made itself and never
 - **Independent fixtures:** tick **Independent** on a fixture in the Patch tab. Block cues and Release then leave it alone.
 - **Button-only cues:** put a haze cue (for example *HZON*: hazer output 40%, fan 60%) and a *HZOFF* cue in the cue list, and tick **Button only**. GO skips button-only cues. Fire them from a Stream Deck button in Companion with `/cue/HZON/start`.
 
-### Editing a palette for one fixture type
+### Blackmagic DeckLink / UltraStudio
+
+ShowCue can't output to DeckLink cards directly. Current macOS versions of Desktop Video don't present a DeckLink as an extra display, so an app can't put a window on it the way it can with HDMI or USB-C. For now, use ordinary display outputs: HDMI/USB-C, or converters such as an HDMI-to-SDI Micro Converter. Blackmagic's *SDI ScanConverter* app (Mac App Store) can mirror a window or display to a DeckLink. Native DeckLink output through the Blackmagic SDK could be added later.
+
+## Editing a palette for one fixture type
 Open a palette on the Palettes tab (turn on **Edit**, or Alt-click it). Under **Per fixture type**, click **Edit** next to a type. Its fixtures load into the Programmer with the palette's values. Adjust them, then click **Save for this fixture type** or **Save for selected fixtures only**. **Reset** puts a type back to the automatic conversion. A palette change shows on stage straight away wherever that palette is live, so you can tune colours by eye.
 
 ### Blind and DMX output
@@ -186,6 +202,11 @@ Open a palette on the Palettes tab (turn on **Edit**, or Alt-click it). Under **
 | `/cue/B06S/go` | Set the standby cue to B06S and GO |
 | `/cue/B06/start` | Fire B06 without moving the standby cue |
 | `/cue/B06/stop` | Stop B06 |
+| `/button/3` | Press button 3 on the button panel |
+| `/action/clear-audio`, `/action/clear-video`, `/action/clear-all` | Clear audio, video and slides, or both. An optional number argument sets the fade in seconds. |
+| `/action/blackout`, `/action/blackout/on`, `/action/blackout/off` | Lighting blackout (toggle, on, off) |
+| `/action/release-lights` | Release lighting to its defaults |
+| `/action/dmx/on`, `/action/dmx/off` | DMX output on or off |
 
 Addresses that start with `/workspace/<id>/` (the QLab style) are also accepted. For main and backup, send each button to both Macs.
 

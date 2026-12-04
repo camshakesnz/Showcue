@@ -82,14 +82,16 @@ class AudioInstance extends Instance {
       el.src = mediaURL(path);
     }
     if (!this.gain) {
-      this.gain = eng.ctx.createGain();
-      this.gain.connect(eng.master);
+      const bus = eng.router.bus(this.cue.output);
+      this.ctx = bus.ctx;
+      this.gain = this.ctx.createGain();
+      this.gain.connect(bus.node);
       const fadeIn = Number(this.cue.fadeIn) || 0;
       this.gain.gain.value = fadeIn > 0 && first ? 0 : dbToGain(this.level);
     }
     if (this.el) this.teardownEl();
     this.el = el;
-    try { this.src = eng.ctx.createMediaElementSource(el); this.src.connect(this.gain); }
+    try { this.src = this.ctx.createMediaElementSource(el); this.src.connect(this.gain); }
     catch (e) { eng.log(`${this.label}: audio routing error ${e.message}`, 'err'); }
     el.loop = !!this.cue.loop && !this.trimEnd && !this.trimStart && !this.cue.playlist;
     el.onended = () => this.onEnded();
@@ -140,12 +142,12 @@ class AudioInstance extends Instance {
     if (!this.el || this.cue.playlist) return;
     this.autoFaded = false;
     try { this.el.currentTime = this.trimStart + Math.max(0, t); } catch (e) {}
-    if (this.gain && !this.fadeTimer) { const p = this.gain.gain; const now = this.engine.ctx.currentTime; p.cancelScheduledValues(now); p.setValueAtTime(dbToGain(this.level), now); }
+    if (this.gain && !this.fadeTimer) { const p = this.gain.gain; const now = this.ctx.currentTime; p.cancelScheduledValues(now); p.setValueAtTime(dbToGain(this.level), now); }
   }
   currentDb() { return this.gain ? gainToDb(this.gain.gain.value) : this.level; }
   fadeTo(db, seconds, stopAfter) {
     if (!this.gain) { if (stopAfter) this.finish(); return; }
-    const ctx = this.engine.ctx;
+    const ctx = this.ctx;
     const p = this.gain.gain;
     const now = ctx.currentTime;
     const fromG = p.value;
@@ -215,7 +217,7 @@ class VideoInstance extends Instance {
     this.engine.host.ensureOutput(this.screens).then(() => {
       if (this.state === 'done') return;
       window.api.outputCmd({
-        op: 'play', id: this.id, kind: this.kind, src: mediaURL(path), screens: this.screens, audioScreen: this.audioScreen,
+        op: 'play', id: this.id, kind: this.kind, src: mediaURL(path), screens: this.screens, audioScreen: this.audioScreen, audio: this.engine.host.audioRoute(c.output),
         volume: dbToGain(Math.min(0, Number(c.level) || 0)), opacity: 1,
         fadeIn: Number(this.startOffset) > 0 ? 0 : Number(c.fadeIn) || 0, loop: !!c.loop, start: Number(c.start) || 0, end: Number(c.end) || 0,
         offset: Math.max(0, Number(this.startOffset) || 0),
@@ -466,9 +468,7 @@ class StopInstance extends Instance {
 class Engine {
   constructor(host) {
     this.host = host; // { getCues, resolvePath, destination, ensureOutput, log, changed }
-    this.ctx = new AudioContext({ latencyHint: 'interactive' });
-    this.master = this.ctx.createGain();
-    this.master.connect(this.ctx.destination);
+    this.router = new AudioRouter();
     this.instances = [];
     this.videos = new Map();
     this.prepared = new Map();
@@ -478,12 +478,8 @@ class Engine {
     window.api.onOutputEvent((ev) => { const v = this.videos.get(ev.id); if (v) v.onEvent(ev); });
   }
   log(msg, cls) { this.host.log(msg, cls); }
-  async setSink(deviceId) {
-    try {
-      if (this.ctx.setSinkId) await this.ctx.setSinkId(!deviceId || deviceId === 'default' ? '' : deviceId);
-      return true;
-    } catch (e) { this.log('Could not switch audio device: ' + e.message, 'err'); return false; }
-  }
+  // map: { outputId: { deviceId, ch, mono } } – where each named audio output goes on this computer
+  setAudioMap(map) { this.router.configure(map); }
   spawn(cue, parent) {
     const T = { audio: AudioInstance, video: VideoInstance, osc: OscInstance, group: GroupInstance, fade: FadeInstance, stop: StopInstance, light: LightInstance }[cue.type] || Instance;
     const inst = new T(this, cue, parent);
@@ -492,7 +488,7 @@ class Engine {
   }
   fire(cue) {
     if (!cue || cue.disabled) return null;
-    if (this.ctx.state !== 'running') this.ctx.resume();
+    this.router.resumeAll();
     const inst = this.spawn(cue, null);
     if (inst.preWait <= 0) inst.begin();
     this.host.changed();
@@ -551,7 +547,7 @@ class Engine {
   // Start a cue part-way through (rehearsal / timeline editing).
   playFrom(cue, T, chase = true) {
     if (!cue) return null;
-    if (this.ctx.state !== 'running') this.ctx.resume();
+    this.router.resumeAll();
     const inst = this.spawn(cue, null);
     inst.preWait = 0; inst.startAt = T; inst.startOffset = T; inst.chase = chase; inst.noFollow = true;
     inst.begin();

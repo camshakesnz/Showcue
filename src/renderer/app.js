@@ -9,7 +9,7 @@ const TYPE_LABEL = { audio: 'AUDIO', video: 'VIDEO', osc: 'OSC', light: 'LIGHT',
 
 const state = {
   show: null, showPath: null, dirty: false, selectedId: null, playhead: 0, mode: 'edit',
-  settings: {}, missing: new Set(), durations: new Map(), collapsed: new Set(), oscIn: null, outputOpen: false, lastGo: 0
+  settings: {}, missing: new Set(), durations: new Map(), collapsed: new Set(), oscIn: null, lastGo: 0
 };
 
 // ---------------- paths ----------------
@@ -106,6 +106,7 @@ async function loadShow(data, path) {
   state.show = show; state.showPath = path; state.dirty = false; state.playhead = 0;
   lighting.progClear(); lighting.stage.clear(); lighting.stageFx.clear();
   lighting.rebuild();
+  applyAudioMap();
   state.selectedId = show.cues[0] ? show.cues[0].id : null;
   state.durations.clear();
   state.collapsed = new Set(show.cues.filter((c) => c.type === 'group').map((c) => c.id));
@@ -180,17 +181,49 @@ async function save(saveAs) {
 }
 
 // ---------------- engine host ----------------
-let outputReady = null;
 const lighting = new LightingEngine.Lighting({ getShow: () => state.show });
 const engine = new Engine({
   lighting,
   getCues: () => state.show.cues,
+  audioRoute,
   resolvePath,
   destination: (id) => { const d = state.show.settings.oscDestinations || []; return d.find((x) => x.id === id) || d[0] || null; },
   ensureOutput,
   log: (m, cls) => log(m, cls),
   changed: () => { scheduleRowState(); if (window.Timeline) Timeline.requestDraw(); }
 });
+
+// ---------- audio outputs ----------
+// The show names its outputs (e.g. Main, Video sound, Sting); each computer maps them to a device + channels.
+function showAudioOutputs() {
+  const st = state.show.settings;
+  if (!Array.isArray(st.audioOutputs) || !st.audioOutputs.length) st.audioOutputs = [{ id: 'main', name: 'Main' }];
+  if (!st.audioOutputs.some((o) => o.id === 'main')) st.audioOutputs.unshift({ id: 'main', name: 'Main' });
+  return st.audioOutputs;
+}
+function audioMap() {
+  const s = state.settings;
+  const m = { ...(s.audioMap || {}) };
+  if (!m.main) m.main = { deviceId: s.audioDeviceId || 'default', label: s.audioDeviceLabel || 'System default', ch: 1 };
+  return m;
+}
+function audioRoute(id) { const m = audioMap(); return m[id] || m.main; }
+function outputName(id) { const o = showAudioOutputs().find((x) => x.id === id); return o ? o.name : 'Main'; }
+function applyAudioMap() {
+  const m = audioMap();
+  const map = {};
+  for (const o of showAudioOutputs()) map[o.id] = m[o.id] || m.main;
+  engine.setAudioMap(map);
+}
+function testOutput(id) {
+  const bus = engine.router.bus(id);
+  const ctx = bus.ctx, osc = ctx.createOscillator(), g = ctx.createGain();
+  osc.frequency.value = 440; g.gain.value = 0.15;
+  osc.connect(g); g.connect(bus.node);
+  engine.router.resumeAll();
+  osc.start(); osc.stop(ctx.currentTime + 0.8);
+  log(`Test tone → ${outputName(id)}`);
+}
 
 // ---------- video outputs (up to 3 screens) ----------
 function videoOutputs() {
@@ -263,7 +296,7 @@ function cueDuration(c) {
 }
 function targetText(c) {
   switch (c.type) {
-    case 'audio': return c.playlist ? `Playlist: ${baseName(c.file) || '(choose folder)'}` : baseName(c.file) || '(no file)';
+    case 'audio': return (c.playlist ? `Playlist: ${baseName(c.file) || '(choose folder)'}` : baseName(c.file) || '(no file)') + (c.output && c.output !== 'main' ? `  → ${outputName(c.output)}` : '');
     case 'video': return (baseName(c.file) || '(no file)') + (Array.isArray(c.screens) && (c.screens.length > 1 || c.screens[0] !== 1) ? `  → screen ${c.screens.join('+')}` : '');
     case 'osc': { const d = (state.show.settings.oscDestinations || []).find((x) => x.id === c.destination); return `${c.args || ''}  → ${d ? d.name : '?'}  ${c.address}`; }
     case 'group': { const n = (c.children || []).length; const a = (c.children || []).find((x) => x.type === 'audio'); return `${n} cue${n === 1 ? '' : 's'}${a ? ' · ' + (a.name || baseName(a.file)) : ''}`; }
@@ -350,7 +383,8 @@ function renderStandby() {
 function renderPills() {
   const s = state.settings;
   $('#pillBackup').classList.toggle('hidden', !s.backupMode);
-  $('#pillAudio').textContent = 'Audio: ' + (s.audioDeviceLabel || 'System default');
+  const am = audioMap();
+  $('#pillAudio').textContent = 'Audio: ' + (am.main.label || 'System default') + (showAudioOutputs().length > 1 ? ` +${showAudioOutputs().length - 1}` : '');
   const pv = $('#pillVideo');
   const openN = (state.outputsOpen || []).length;
   pv.textContent = 'Video: ' + (openN ? `${openN} screen${openN === 1 ? '' : 's'}` : 'closed');
@@ -714,6 +748,9 @@ function fileBlock(ins, c, label, isFolder) {
   ins.appendChild(el(`<div id="insDur" class="help">Length: ${fmt(cueDuration(c), true)}</div>`));
 }
 
+function outputPicker(c, label) {
+  return field(label, bindInput(c, 'output', { type: 'select', options: showAudioOutputs().map((o) => [o.id, o.name]) }));
+}
 function inspectAudio(ins, c) {
   const selF = findCue(c.id);
   if (selF && !selF.parent && !c.playlist) {
@@ -724,6 +761,8 @@ function inspectAudio(ins, c) {
   ins.appendChild(bindInput(c, 'playlist', { type: 'checkbox', label: 'Playlist – play every audio file in a folder, in name order', rerender: true, after: refreshMedia }));
   fileBlock(ins, c, c.playlist ? 'Playlist folder' : 'Audio file', c.playlist);
   ins.appendChild(el('<h4>Level & fades</h4>'));
+  if (!c.output) c.output = 'main';
+  ins.appendChild(outputPicker(c, 'Audio output'));
   const lv = el('<div class="inline"></div>');
   const range = el(`<input type="range" min="-60" max="12" step="0.5">`); range.value = c.level;
   const num = bindInput(c, 'level', { type: 'number', step: '0.5', after: () => { range.value = c.level; } });
@@ -759,7 +798,9 @@ function inspectVideo(ins, c) {
     cb.onchange = () => { c.screens = outs.map((_, k) => k + 1).filter((k) => (k === n ? cb.checked : c.screens.includes(k))); if (!c.screens.length) { c.screens = [n]; cb.checked = true; } markDirty(); renderList(); };
     scr.appendChild(lab);
   });
-  ins.appendChild(field('Screens', scr, 'Sound comes from the lowest-numbered screen only. Name and assign the screens in Settings.'));
+  ins.appendChild(field('Screens', scr, 'Name and assign the screens in Settings.'));
+  if (!c.output) c.output = 'main';
+  if (!isImg) ins.appendChild(outputPicker(c, 'Sound to (audio output)'));
   ins.appendChild(bindInput(c, 'replace', { type: 'checkbox', label: 'Replace what’s already on these screens (crossfades over the fade-in time)' }));
   ins.appendChild(field('Fit', bindInput(c, 'fit', { type: 'select', options: [['contain', 'Fit (letterbox)'], ['cover', 'Fill (crop)'], ['stretch', 'Stretch']] })));
   const r = el('<div class="row2"></div>');
@@ -843,6 +884,109 @@ function wrapInGroup(cue) {
 $('#btnUndo').onclick = undo;
 $('#btnRedo').onclick = redo;
 
+// ---------------- actions & button panel ----------------
+const ACTIONS = [
+  ['cue-start', 'Fire a cue'], ['cue-toggle', 'Fire / stop a cue (toggle)'], ['cue-stop', 'Stop a cue'],
+  ['go', 'GO'], ['playhead-next', 'Standby next'], ['playhead-prev', 'Standby previous'],
+  ['clear-audio', 'Clear all audio'], ['clear-video', 'Clear all video & slides'], ['clear-all', 'Clear audio + video'],
+  ['pause', 'Pause / resume all'], ['panic', 'Panic (fade everything)'],
+  ['blackout', 'Lights: blackout on/off'], ['release-lights', 'Lights: release to defaults'], ['dmx-toggle', 'Lights: DMX output on/off']
+];
+const ACTION_NEEDS_CUE = new Set(['cue-start', 'cue-toggle', 'cue-stop']);
+function liveByNumber(num) {
+  const t = String(num || '').trim().toLowerCase();
+  return engine.instances.filter((i) => i.live && String(i.cue.number || '').trim().toLowerCase() === t);
+}
+function runAction(a) {
+  const fade = Number(a.fade) || 0;
+  const stopKind = (T) => engine.instances.filter((i) => i.live && i instanceof T).forEach((i) => { i.cancelled = true; i.stop(fade); });
+  switch (a.action) {
+    case 'go': go(); break;
+    case 'cue-start': fireByNumber(a.cue, false); break;
+    case 'cue-stop': liveByNumber(a.cue).forEach((i) => { i.cancelled = true; i.stop(fade); }); break;
+    case 'cue-toggle': { const live = liveByNumber(a.cue); if (live.length) live.forEach((i) => { i.cancelled = true; i.stop(fade); }); else fireByNumber(a.cue, false); break; }
+    case 'playhead-next': setPlayhead(state.playhead + 1); break;
+    case 'playhead-prev': setPlayhead(state.playhead - 1); break;
+    case 'clear-audio': stopKind(AudioInstance); log('Cleared audio'); break;
+    case 'clear-video': stopKind(VideoInstance); window.api.outputCmd({ op: 'stopAll', fade }); log('Cleared video & slides'); break;
+    case 'clear-all': stopKind(AudioInstance); stopKind(VideoInstance); window.api.outputCmd({ op: 'stopAll', fade }); log('Cleared audio and video'); break;
+    case 'pause': log(engine.togglePause() ? 'Paused all' : 'Resumed all'); break;
+    case 'panic': panic(); break;
+    case 'blackout': lighting.blackout = !lighting.blackout; log(lighting.blackout ? 'Lights: BLACKOUT' : 'Lights: blackout off', 'err'); break;
+    case 'release-lights': lighting.releaseAll(fade); log('Lights released'); break;
+    case 'dmx-toggle': applySettings({ dmxEnabled: !state.settings.dmxEnabled }); break;
+  }
+}
+function showButtons() { const b = state.show.buttons = state.show.buttons || { cols: 4, items: [] }; b.items = b.items || []; return b; }
+function buttonActive(b) {
+  if (ACTION_NEEDS_CUE.has(b.action)) return liveByNumber(b.cue).length > 0;
+  if (b.action === 'blackout') return lighting.blackout;
+  if (b.action === 'dmx-toggle') return !!state.settings.dmxEnabled;
+  if (b.action === 'pause') return engine.paused;
+  return false;
+}
+function buttonSub(b) {
+  if (ACTION_NEEDS_CUE.has(b.action)) { const c = allCues().find((x) => String(x.number) === String(b.cue)); return c ? `${b.cue} · ${c.name}` : `${b.cue || '?'} (missing)`; }
+  return '';
+}
+let lastButtonsJson = '';
+function pushButtons(force) {
+  const B = showButtons();
+  const data = { title: state.show.title, cols: B.cols, onTop: state.settings.buttonsOnTop !== false,
+    items: B.items.map((b) => ({ label: b.label, color: b.color, sub: buttonSub(b) })),
+    active: B.items.map((b, i) => (buttonActive(b) ? i : -1)).filter((i) => i >= 0) };
+  const j = JSON.stringify(data);
+  if (force || j !== lastButtonsJson) { lastButtonsJson = j; window.api.buttonsPush(data); }
+}
+setInterval(() => pushButtons(false), 300);
+window.api.onButtonsHello(() => pushButtons(true));
+window.api.onButtonsPress((i) => { const b = showButtons().items[i]; if (b) { log(`Button: ${b.label}`, 'in'); runAction(b); setTimeout(() => pushButtons(true), 50); } });
+const STARTER_BUTTONS = [
+  { label: 'GO', color: '#15803d', action: 'go' },
+  { label: 'Clear audio', color: '#1e3a8a', action: 'clear-audio', fade: 2 },
+  { label: 'Clear video', color: '#581c87', action: 'clear-video', fade: 1 },
+  { label: 'PANIC', color: '#7f1d1d', action: 'panic' },
+  { label: 'Blackout', color: '#262626', action: 'blackout' },
+  { label: 'Release lights', color: '#3f3f46', action: 'release-lights', fade: 2 },
+  { label: 'DMX on/off', color: '#3f3f46', action: 'dmx-toggle' },
+  { label: 'Pause', color: '#3f3f46', action: 'pause' }
+];
+function editButtons() {
+  const B = showButtons();
+  const nums = [...new Set(allCues().map((c) => c.number).filter(Boolean))];
+  openModal(`<h2>Button panel</h2>
+    <div class="help">Buttons for the separate button window (Show › Button Panel, Cmd/Ctrl+B) – keep it on top, on a touch screen or beside the cue list. Number keys 1–9 press the first nine. Each button also works from Companion: <code>/button/1</code>, <code>/button/2</code>…</div>
+    <div class="row2"><div class="field"><label>Columns</label><input id="bCols" type="number" min="1" max="8" value="${B.cols || 4}"></div><div></div></div>
+    <datalist id="bCues">${nums.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    <div id="bRows"></div>
+    <div class="btnrow wrap"><button id="bAdd">+ Button</button><button id="bStarter">Add starter set (GO, clear audio/video, panic, blackout…)</button><button id="bOpen">Open button window</button></div>
+    <div class="modal-actions"><button class="primary" id="bDone">Done</button></div>`, (root) => {
+    const rows = $('#bRows', root);
+    const render = () => {
+      rows.innerHTML = '<div class="btn-row btn-head"><span>Label</span><span>Colour</span><span>Action</span><span>Cue</span><span>Fade (s)</span><span></span></div>';
+      B.items.forEach((b, i) => {
+        const r = el(`<div class="btn-row"><input class="bl"><input class="bc" type="color"><select class="ba">${ACTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><input class="bq" list="bCues" placeholder="cue #"><input class="bf" type="number" step="0.5" min="0"><span class="bctl"></span></div>`);
+        const [lab, col, act, cue, fd, ctl] = r.children;
+        lab.value = b.label || ''; col.value = b.color || '#23272f'; act.value = b.action || 'cue-start'; cue.value = b.cue || ''; fd.value = b.fade ?? '';
+        cue.disabled = !ACTION_NEEDS_CUE.has(act.value);
+        const ch = () => { b.label = lab.value; b.color = col.value; b.action = act.value; b.cue = cue.value; b.fade = fd.value === '' ? undefined : Number(fd.value); cue.disabled = !ACTION_NEEDS_CUE.has(b.action); markDirty(); pushButtons(true); };
+        [lab, col, cue, fd].forEach((x) => (x.oninput = ch)); act.onchange = ch;
+        const up = el('<button>↑</button>'); up.onclick = () => { if (i) { B.items.splice(i, 1); B.items.splice(i - 1, 0, b); markDirty(); render(); pushButtons(true); } };
+        const test = el('<button>▶</button>'); test.title = 'Try it'; test.onclick = () => runAction(b);
+        const del = el('<button class="danger-text">✕</button>'); del.onclick = () => { B.items.splice(i, 1); markDirty(); render(); pushButtons(true); };
+        ctl.append(up, test, del);
+        rows.appendChild(r);
+      });
+    };
+    render();
+    $('#bCols', root).oninput = (e) => { B.cols = Math.max(1, Math.min(8, Number(e.target.value) || 4)); markDirty(); pushButtons(true); };
+    $('#bAdd', root).onclick = () => { B.items.push({ label: 'Button ' + (B.items.length + 1), color: '#1f2937', action: 'cue-start', cue: '' }); markDirty(); render(); pushButtons(true); };
+    $('#bStarter', root).onclick = () => { B.items.push(...STARTER_BUTTONS.map((x) => ({ ...x }))); markDirty(); render(); pushButtons(true); };
+    $('#bOpen', root).onclick = () => window.api.buttonsOpen();
+    $('#bDone', root).onclick = closeModal;
+  });
+}
+
 // ---------------- modals ----------------
 function openModal(html, onMount) {
   $('#modalBody').innerHTML = html;
@@ -863,9 +1007,8 @@ async function openSettings() {
   openModal(`
     <h2>Settings & outputs</h2>
     <h4>This computer</h4>
-    <div class="field"><label>Audio output</label><select id="setAudio">
-      ${devices.map((d, i) => `<option value="${esc(d.deviceId)}" ${d.deviceId === s.audioDeviceId ? 'selected' : ''}>${esc(d.label || (d.deviceId === 'default' ? 'System default' : 'Output ' + (i + 1)))}</option>`).join('') || '<option value="default">System default</option>'}
-    </select><div class="help">Audio and video sound both go here. Pick your USB interface / the TF’s USB audio.</div></div>
+    <div class="field"><label>Audio outputs (names belong to the show; the device and channels are set on each computer)</label><div id="setAudioOuts"></div><button id="setAudioAdd">+ Add output</button>
+    <div class="help">Each audio or video cue picks one of these. E.g. <i>Main</i> → TF USB 1–2, <i>Video sound</i> → 3–4, <i>MC sting</i> → 5 (mono). Channel pairs beyond 1–2 need a multichannel interface.</div></div>
     <div class="field"><label>Video / slide screens (video cues choose which of these they go to)</label><div id="setScreens"></div></div>
     <div class="check"><input type="checkbox" id="setBackup" ${s.backupMode ? 'checked' : ''}><label for="setBackup"><b>Backup machine</b> – play audio and video but never send OSC (so the Hog only gets cues from the main machine)</label></div>
     <div class="row2">
@@ -899,10 +1042,44 @@ async function openSettings() {
     };
     renderDests();
     $('#destAdd', root).onclick = () => { sh.oscDestinations.push({ id: newId(), name: 'New destination', host: '127.0.0.1', port: 8000 }); markDirty(); renderDests(); };
-    $('#setAudio', root).onchange = async (e) => {
-      const opt = e.target.selectedOptions[0];
-      await applySettings({ audioDeviceId: e.target.value, audioDeviceLabel: opt ? opt.textContent : '' });
+    const devLabel = (d, i) => d.label || (d.deviceId === 'default' ? 'System default' : 'Output ' + (i + 1));
+    const renderAudioOuts = async () => {
+      const box = $('#setAudioOuts', root); box.innerHTML = '';
+      const map = audioMap();
+      for (const o of showAudioOutputs()) {
+        const cfg = map[o.id] || { ...map.main };
+        const row = el(`<div class="aout-row"><input class="an" ${o.id === 'main' ? '' : ''}><select class="ad">${devices.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(devLabel(d, i))}</option>`).join('') || '<option value="default">System default</option>'}</select><select class="ac"></select><button class="at">Test</button><button class="ax">✕</button></div>`);
+        const [nm, dev, ch, test, del] = row.children;
+        nm.value = o.name; dev.value = cfg.deviceId || 'default';
+        const fillCh = async () => {
+          const n = await AudioRouter.channelCount(dev.value);
+          const opts = [];
+          for (let c = 1; c < n; c += 2) opts.push([`${c}`, `${c}–${c + 1}`, false]);
+          for (let c = 1; c <= n; c++) opts.push([`m${c}`, `${c} (mono)`, true]);
+          ch.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+          ch.value = (cfg.mono ? 'm' : '') + (cfg.ch || 1);
+          if (!ch.value) ch.value = '1';
+        };
+        await fillCh();
+        const save = async () => {
+          const v = ch.value || '1';
+          const m = { ...(state.settings.audioMap || {}) };
+          m[o.id] = { deviceId: dev.value, label: dev.selectedOptions[0] ? dev.selectedOptions[0].textContent : '', ch: Number(v.replace('m', '')) || 1, mono: v.startsWith('m') };
+          const patch = { audioMap: m };
+          if (o.id === 'main') { patch.audioDeviceId = dev.value; patch.audioDeviceLabel = m.main.label; }
+          await applySettings(patch);
+        };
+        nm.oninput = () => { o.name = nm.value; markDirty(); };
+        dev.onchange = async () => { await fillCh(); ch.value = '1'; save(); };
+        ch.onchange = save;
+        test.onclick = () => testOutput(o.id);
+        if (o.id === 'main') del.disabled = true;
+        del.onclick = () => { const list = showAudioOutputs(); list.splice(list.indexOf(o), 1); markDirty(); applyAudioMap(); renderAudioOuts(); };
+        box.appendChild(row);
+      }
     };
+    renderAudioOuts();
+    $('#setAudioAdd', root).onclick = () => { showAudioOutputs().push({ id: newId(), name: 'Output ' + (showAudioOutputs().length + 1) }); markDirty(); applyAudioMap(); renderAudioOuts(); };
     const outs = videoOutputs();
     const sc = $('#setScreens', root);
     const saveOuts = () => applySettings({ videoOutputs: outs, videoDisplayId: outs[0].displayId });
@@ -932,7 +1109,7 @@ async function openSettings() {
 
 async function applySettings(patch) {
   state.settings = await window.api.setSettings(patch);
-  if ('audioDeviceId' in patch) { await engine.setSink(state.settings.audioDeviceId); window.api.outputCmd({ op: 'sink', sinkId: state.settings.audioDeviceId }); log(`Audio output: ${state.settings.audioDeviceLabel}`); }
+  if ('audioMap' in patch || 'audioDeviceId' in patch) { applyAudioMap(); window.api.outputCmd({ op: 'sink', sinkId: state.settings.audioDeviceId }); log('Audio outputs updated'); }
   if ('backupMode' in patch) log(state.settings.backupMode ? 'Backup mode ON – OSC will not be sent' : 'Backup mode off – OSC will be sent', 'err');
   renderPills();
 }
@@ -951,6 +1128,10 @@ function oscHelp() {
     <tr><td><code>/cue/B06S/go</code></td><td>Set standby to B06S and GO</td></tr>
     <tr><td><code>/cue/B06/start</code></td><td>Fire cue B06 without moving the standby</td></tr>
     <tr><td><code>/cue/B06/stop</code></td><td>Stop cue B06</td></tr>
+    <tr><td><code>/button/3</code></td><td>Press button 3 of the button panel</td></tr>
+    <tr><td><code>/action/clear-audio</code> · <code>/action/clear-video</code> · <code>/action/clear-all</code></td><td>Clear audio, video & slides, or both (optional fade in seconds as an argument)</td></tr>
+    <tr><td><code>/action/blackout</code> (toggle) · <code>/action/blackout/on</code> · <code>/action/blackout/off</code></td><td>Lighting blackout</td></tr>
+    <tr><td><code>/action/release-lights</code> · <code>/action/dmx/on</code> · <code>/action/dmx/off</code></td><td>Release lighting to defaults; DMX output on/off</td></tr>
   </table>
   <div class="help" style="margin-top:10px">QLab-style addresses that start with <code>/workspace/…</code> also work, so most QLab Companion buttons can be pointed here.</div>
   <div class="modal-actions"><button class="primary" id="ohDone">Close</button></div>`, (root) => { $('#ohDone', root).onclick = closeModal; });
@@ -1070,6 +1251,7 @@ window.api.onMenu(async (cmd) => {
     case 'settings': openSettings(); break;
     case 'open-output': for (const [i, o] of videoOutputs().entries()) if (o.enabled !== false) openOutput(i + 1); break;
     case 'help-osc': oscHelp(); break;
+    case 'edit-buttons': editButtons(); break;
     case 'undo': case 'redo': {
       const a = document.activeElement, tag = (a && a.tagName || '').toLowerCase();
       if (['input', 'textarea'].includes(tag) && a.type !== 'checkbox' && a.type !== 'range') document.execCommand(cmd);
@@ -1086,6 +1268,17 @@ window.api.onOscIn(({ address, args, from }) => {
   let a = address.replace(/^\/workspace\/[^/]+/, '');
   log(`OSC in ${address} ${args.join(' ')} (${from})`, 'in');
   const m = /^\/cue\/([^/]+)\/(\w+)$/.exec(a);
+  const act = /^\/action\/([a-z-]+)(?:\/(on|off))?$/.exec(a);
+  const bm = /^\/button\/(\d+)$/.exec(a);
+  if (bm) { const b = showButtons().items[Number(bm[1]) - 1]; if (b) runAction(b); else log(`No button ${bm[1]}`, 'err'); return; }
+  if (act) {
+    const name = act[1], onoff = act[2];
+    if (name === 'blackout' && onoff) { lighting.blackout = onoff === 'on'; return; }
+    if (name === 'dmx' && onoff) { applySettings({ dmxEnabled: onoff === 'on' }); return; }
+    if (ACTIONS.some(([v]) => v === name)) runAction({ action: name, fade: Number(args[0]) || 0 });
+    else log(`Unknown action ${name}`, 'err');
+    return;
+  }
   if (a === '/go') go();
   else if (a === '/panic') panic();
   else if (a === '/stop' || a === '/hardStop') stopAll();
@@ -1113,8 +1306,8 @@ window.api.onOscIn(({ address, args, from }) => {
   const info = await window.api.appInfo();
   state.oscIn = info.oscIn;
   videoOutputs();
-  await engine.setSink(state.settings.audioDeviceId);
   state.show = defaultShow();
+  applyAudioMap();
   LightingEngine.ensureLighting(state.show);
   resetHistory();
   Timeline.init();
