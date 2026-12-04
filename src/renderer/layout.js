@@ -12,7 +12,7 @@ const Layout = (() => {
     log: { sel: '#logPanel', dim: 'height', def: 120, min: 60, keep: '#main', keepMin: 110 },
     inspector: { sel: '#inspector', dim: 'width', def: 380, min: 280, keep: '#listWrap', keepMin: 320 },
     programmer: { sel: '.prog-right', dim: 'width', def: 470, min: 360, keep: '.prog-left', keepMin: 320 },
-    palette: { sel: '#palEditor', dim: 'width', def: 340, min: 260, keep: '#palCols', keepMin: 300 },
+    palette: { sel: '#palEditor', dim: 'width', def: 410, min: 300, keep: '#palCols', keepMin: 300 },
     patch: { sel: '#patchSide', dim: 'width', def: 400, min: 300, keep: '.patchlist', keepMin: 300 }
   };
   // cue list columns (Name takes what's left). Columns left of Name grow from their right edge,

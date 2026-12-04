@@ -15,7 +15,8 @@
     ['Deep Blue', '#0000ff'], ['Show Blue', '#1a2fd0'], ['Lavender', '#b48cff'], ['Purple', '#8a00ff'], ['Magenta', '#ff00ff'], ['Hot Pink', '#ff1493'],
     ['Pink', '#ff5fa8'], ['Soft Pink', '#ffb3d1'], ['Peach', '#ffb38a'], ['Warm White', '#ffd9a0'], ['White', '#ffffff'], ['Cool White', '#dfefff']
   ];
-  const ui = { tab: 'cues', feat: 'intensity', arrange: false, palEdit: null, patchSel: [], libIndex: null, plotDrag: null, lastGroup: null, stepIdx: -1, fxOver: {} };
+  let labelsSaved = true; try { labelsSaved = localStorage.getItem('showcue.plotLabels') !== '0'; } catch (e) {}
+  const ui = { labels: labelsSaved, tab: 'cues', feat: 'intensity', arrange: false, palEdit: null, patchSel: [], libIndex: null, plotDrag: null, lastGroup: null, stepIdx: -1, fxOver: {} };
   let plotCanvas, plotCtx;
 
   // ---------- helpers ----------
@@ -50,6 +51,74 @@
     return w;
   }
   function btn(label, onclick, cls = '') { const b = el(`<button class="${cls}">${esc(label)}</button>`); b.onclick = onclick; return b; }
+  // A slider with a number box beside it: drag, or type an exact value (Enter or click away to apply).
+  // o: value (null = not set: shows `shown` greyed), min, max, step, log, unit, typedMin/typedMax,
+  //    onchange(v | null), reset (adds ↺ to clear the value), shownAfterReset()
+  function numSlider(label, o) {
+    const w = el(`<div class="nslider"><div class="ns-top"><span class="ls-label">${esc(label)}</span><span class="ns-right"><input class="ns-num" type="number" step="any"><span class="ns-unit">${esc(o.unit || '')}</span>${o.reset ? '<button class="ns-reset" title="Back to the FX’s own value">↺</button>' : ''}</span></div><input class="ns-range" type="range" min="0" max="1000" step="1"></div>`);
+    const num = w.querySelector('.ns-num'), r = w.querySelector('.ns-range');
+    const lo = o.min, hi = o.max;
+    const toPos = (v) => 1000 * F.clamp01(o.log ? Math.log(Math.max(lo, v) / lo) / Math.log(hi / lo) : (v - lo) / (hi - lo));
+    const fromPos = (x) => (o.log ? lo * Math.pow(hi / lo, x / 1000) : lo + ((hi - lo) * x) / 1000);
+    const dec = (String(o.step).split('.')[1] || '').length;
+    const snap = (v) => Number((Math.round(v / o.step) * o.step).toFixed(dec));
+    const show = (v, isSet) => { num.value = String(Number(Number(v).toFixed(Math.max(dec, 1))) ); r.value = String(Math.round(toPos(v))); w.classList.toggle('unset', !isSet); };
+    const isSet = o.value !== null && o.value !== undefined;
+    show(isSet ? o.value : o.shown ?? lo, isSet);
+    r.oninput = () => { const v = snap(fromPos(Number(r.value))); num.value = String(v); w.classList.remove('unset'); o.onchange(v); };
+    num.onchange = () => {
+      if (num.value === '') return;
+      let v = Number(num.value); if (!Number.isFinite(v)) return;
+      v = Math.min(o.typedMax ?? hi, Math.max(o.typedMin ?? lo, v));
+      num.value = String(v); r.value = String(Math.round(toPos(v))); w.classList.remove('unset'); o.onchange(v);
+    };
+    num.onkeydown = (e) => { if (e.key === 'Enter') { num.blur(); } };
+    num.onfocus = () => num.select();
+    if (o.reset) w.querySelector('.ns-reset').onclick = () => { o.onchange(null); const v = o.shownAfterReset ? o.shownAfterReset() : o.shown; show(v ?? lo, false); };
+    w.setValue = (v, set = true) => show(v, set);
+    w.addButton = (b) => { w.querySelector('.ns-right').appendChild(b); return w; };
+    return w;
+  }
+  // ---------- FX speed, size, spread, wings for the programmer's running FX ----------
+  const FX_KEYS = [
+    ['rate', 'Speed', { min: 2, max: 600, log: true, step: 1, unit: 'BPM', typedMin: 0.5, typedMax: 1200, def: 60 }],
+    ['size', 'Size', { min: 0, max: 1, step: 0.01, unit: '', def: 1 }],
+    ['spread', 'Spread', { min: 0, max: 720, step: 5, unit: '°', def: 0 }],
+    ['wings', 'Wings', { min: 1, max: 8, step: 1, unit: '', def: 1 }]
+  ];
+  function setFxOver(key, v) { if (v === null) delete ui.fxOver[key]; else ui.fxOver[key] = v; lighting.progFxSetOver(key, v); }
+  function fxOverrides(p) {
+    const box = el('<div class="fxover"></div>');
+    for (const [key, label, o] of FX_KEYS) {
+      const cur = () => { const v = lighting.progFxValue(key); return v === undefined || v === '' ? o.def : Number(v); };
+      const s = numSlider(label, { ...o, value: ui.fxOver[key] ?? null, shown: cur(), reset: true, shownAfterReset: cur, onchange: (v) => setFxOver(key, v) });
+      s.dataset.fxkey = key;
+      if (key === 'rate') {
+        const tap = el('<button class="ns-tap" title="Tap the beat (two or more taps) to set the speed">Tap</button>');
+        tap.onclick = () => {
+          const t = performance.now(), taps = ui.taps = (ui.taps || []).filter((x) => t - x < 2500);
+          taps.push(t); if (taps.length > 6) taps.shift();
+          if (taps.length < 2) return;
+          const avg = (taps[taps.length - 1] - taps[0]) / (taps.length - 1);
+          const bpm = Math.round(600000 / avg) / 10;
+          s.setValue(bpm); setFxOver('rate', bpm);
+        };
+        s.addButton(tap);
+      }
+      box.appendChild(s);
+    }
+    const dirNow = () => Number(ui.fxOver.dir ?? lighting.progFxValue('dir') ?? 1) || 1;
+    const row = el('<div class="btnrow"></div>');
+    row.append(
+      btn('Direction ⇄', () => { setFxOver('dir', -dirNow()); }),
+      btn('Reset speed & size', () => { for (const k of Object.keys(ui.fxOver)) lighting.progFxSetOver(k, null); ui.fxOver = {}; rerenderFxControls(); }),
+      btn('Stop all FX', () => { lighting.progFxStop(null, [...new Set([...lighting.progFx.keys()].map((k) => k.split('|')[0]))]); rerenderFxControls(); }, 'ghost'));
+    box.appendChild(row);
+    const running = [...new Set([...lighting.progFx.values()].map((i) => i.def.name + ' · ' + i.ref.targets.fixtures.length + ' fixtures'))];
+    box.appendChild(el(`<div class="help fxrunning">Running in programmer: ${running.length ? esc(running.join(', ')) : 'none'}. These change every FX running in the programmer, and are recorded with the cue.</div>`));
+    p.appendChild(box);
+  }
+  function rerenderFxControls() { if (ui.tab === 'programmer') renderProgrammer(); else if (ui.tab === 'palettes') renderPalSide(); }
 
   // ---------- tabs ----------
   function setTab(tab) {
@@ -87,9 +156,10 @@
     const W = plotCanvas.clientWidth, H = plotCanvas.clientHeight;
     const n = Math.max(1, L().fixtures.length);
     const r = Math.max(9, Math.min(22, Math.sqrt((W * H) / n) / 4));
-    return { W, H, r, pad: r + 6 };
+    const pad = r + 8;
+    return { W, H, r, pad, padB: pad + (ui.labels ? 16 : 0) + 10 };
   }
-  const plotXY = (f, g) => [g.pad + f.x * (g.W - 2 * g.pad), g.pad + f.y * (g.H - 2 * g.pad)];
+  const plotXY = (f, g) => [g.pad + f.x * (g.W - 2 * g.pad), g.pad + f.y * (g.H - g.pad - g.padB)];
   function drawPlot() {
     plotRaf = 0;
     if (!plotCanvas || ui.tab !== 'programmer') return;
@@ -100,32 +170,59 @@
     c.fillStyle = '#0b0d10'; c.fillRect(0, 0, W, H);
     ensurePositions();
     const g = plotGeom();
-    c.strokeStyle = '#1f242c'; c.setLineDash([4, 4]); c.strokeRect(g.pad - 4, g.pad - 4, W - 2 * g.pad + 8, H - 2 * g.pad + 8); c.setLineDash([]);
+    c.strokeStyle = '#1f242c'; c.setLineDash([4, 4]); c.strokeRect(g.pad - 4, g.pad - 4, W - 2 * g.pad + 8, H - g.pad - g.padB + 8 + (ui.labels ? 16 : 0)); c.setLineDash([]);
     c.fillStyle = '#3a404c'; c.font = '10px system-ui'; c.textAlign = 'center'; c.fillText('AUDIENCE', W / 2, H - 4);
     if (!L().fixtures.length) { c.fillStyle = '#8b93a3'; c.font = '13px system-ui'; c.fillText('No fixtures patched yet – add them on the Patch tab.', W / 2, H / 2); return; }
     const sel = lighting.selection;
-    for (const f of L().fixtures) {
+    const pts = L().fixtures.map((f) => [f, ...plotXY(f, g)]);
+    for (const [f, x, y] of pts) {
       const inf = lighting.info.get(f.id); if (!inf) continue;
       const v = lighting.last.get(f.id) || inf.def;
       const col = F.previewColour(inf, v);
-      const dim = v._dim ?? 0;
-      const [x, y] = plotXY(f, g);
+      const dim = Math.max(0, Math.min(1, v._dim ?? 0));
+      const rgb = (k) => `rgb(${col.r * k * 255 | 0},${col.g * k * 255 | 0},${col.b * k * 255 | 0})`;
       // beam glow
       if (dim > 0.02) { const grd = c.createRadialGradient(x, y, 0, x, y, g.r * 2.2); grd.addColorStop(0, `rgba(${col.r * 255 | 0},${col.g * 255 | 0},${col.b * 255 | 0},${0.55 * dim})`); grd.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = grd; c.beginPath(); c.arc(x, y, g.r * 2.2, 0, Math.PI * 2); c.fill(); }
-      c.fillStyle = `rgb(${(col.r * (0.15 + 0.85 * dim)) * 255 | 0},${(col.g * (0.15 + 0.85 * dim)) * 255 | 0},${(col.b * (0.15 + 0.85 * dim)) * 255 | 0})`;
+      // body: the output colour, bright enough to read even at a low level; nearly dark when off
+      c.fillStyle = rgb(dim > 0.004 ? 0.35 + 0.65 * dim : 0.1);
       c.beginPath(); c.arc(x, y, g.r, 0, Math.PI * 2); c.fill();
-      const si = sel.indexOf(f.id);
-      c.lineWidth = si >= 0 ? 3 : 1; c.strokeStyle = si >= 0 ? '#facc15' : lighting.prog.has(f.id) ? '#f87171' : '#3a404c';
-      c.stroke(); c.lineWidth = 1;
+      c.lineWidth = 1; c.strokeStyle = lighting.prog.has(f.id) ? '#f87171' : '#3a404c'; c.stroke();
+      // intensity ring: a gauge round the fixture, from 12 o'clock
+      c.lineWidth = 3; c.strokeStyle = '#262b33';
+      c.beginPath(); c.arc(x, y, g.r + 3.5, 0, Math.PI * 2); c.stroke();
+      if (dim > 0.004) { c.strokeStyle = '#eef0f4'; c.beginPath(); c.arc(x, y, g.r + 3.5, -Math.PI / 2, -Math.PI / 2 + dim * Math.PI * 2); c.stroke(); }
+      if (sel.includes(f.id)) { c.lineWidth = 2; c.strokeStyle = '#facc15'; c.beginPath(); c.arc(x, y, g.r + 7.5, 0, Math.PI * 2); c.stroke(); }
+      c.lineWidth = 1;
+      const lum = (dim > 0.004 ? 0.35 + 0.65 * dim : 0.1) * (0.3 * col.r + 0.59 * col.g + 0.11 * col.b);
       if (inf.params.pan || inf.params.tilt) { // pan/tilt indicator
         const pan = ((v.pan ?? 0.5) - 0.5) * 2 * Math.PI * ((inf.profile && inf.profile.panRange) || 540) / 360;
         const len = g.r * (0.3 + 1.2 * (v.tilt ?? 0.5));
-        c.strokeStyle = 'rgba(255,255,255,0.7)'; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(pan) * len, y - Math.cos(pan) * len); c.stroke();
+        c.lineWidth = 2; c.strokeStyle = lum > 0.55 ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.75)'; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(pan) * len, y - Math.cos(pan) * len); c.stroke();
       }
-      c.fillStyle = dim > 0.5 && (col.r + col.g + col.b) > 1.6 ? '#000' : '#e7e9ee';
+      c.lineWidth = 1;
+      c.fillStyle = lum > 0.55 ? '#000' : '#e7e9ee';
       c.font = `600 ${Math.max(9, g.r * 0.7)}px system-ui`; c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillText(String(f.fid ?? ''), x, y + 0.5);
       c.textBaseline = 'alphabetic';
+      if (ui.labels) {
+        // name and level under the fixture, kept clear of its neighbours on the same row
+        let room = 150;
+        for (const [o, ox, oy] of pts) if (o !== f && Math.abs(oy - y) < g.r * 2.5) room = Math.min(room, Math.abs(ox - x) - 6);
+        room = Math.max(g.r * 2, room);
+        const pctT = Math.round(dim * 100) + '%';
+        c.font = '600 10px system-ui'; const pw = c.measureText(pctT).width;
+        c.font = '11px system-ui';
+        let name = fixtureName(f), nw = c.measureText(name).width;
+        const avail = room - pw - 5;
+        if (avail < 18) { name = ''; nw = 0; }
+        else if (nw > avail) { while (name.length > 1 && c.measureText(name + '…').width > avail) name = name.slice(0, -1); name += '…'; nw = c.measureText(name).width; }
+        const total = nw + (name ? 5 : 0) + pw, x0 = x - total / 2, ty = y + g.r + 19;
+        c.textAlign = 'left';
+        if (name) { c.fillStyle = '#c9ced8'; c.fillText(name, x0, ty); }
+        c.font = '600 10px system-ui'; c.fillStyle = dim > 0.004 ? '#eef0f4' : '#5b6270';
+        c.fillText(pctT, x0 + nw + (name ? 5 : 0), ty);
+        c.textAlign = 'center';
+      }
     }
     if (ui.plotDrag && ui.plotDrag.kind === 'rubber') {
       const d = ui.plotDrag; c.strokeStyle = '#facc15'; c.setLineDash([3, 3]);
@@ -196,10 +293,11 @@
   }
   function renderSelBar() {
     const s = $('#selInfo'); if (s) s.textContent = selectionText() + (lighting.prog.size ? ` · programmer: ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'}` : '');
-    const bl = $('#progBlind'); if (bl) { bl.classList.toggle('on', lighting.blind); bl.textContent = lighting.blind ? 'Blind ON' : 'Blind'; }
+    for (const bl of [$('#progBlind'), $('#palBlind')]) if (bl) { bl.classList.toggle('on', lighting.blind); bl.textContent = lighting.blind ? 'Blind ON' : 'Blind'; }
     const dm = $('#progDmx'); if (dm) { const on = !!state.settings.dmxEnabled; dm.classList.toggle('live', on); dm.textContent = on ? 'DMX: LIVE' : 'DMX: OFF'; }
     const bo = $('#progBlackout'); if (bo) bo.classList.toggle('danger', lighting.blackout);
     const ar = $('#plotArrange'); if (ar) ar.classList.toggle('on', ui.arrange);
+    const lb = $('#plotLabels'); if (lb) lb.classList.toggle('on', ui.labels);
   }
   function stepSel(dir) {
     const base = ui.lastGroup ? (lighting.group(ui.lastGroup) || {}).fixtures || [] : L().fixtures.map((f) => f.id);
@@ -367,26 +465,7 @@
   function panelFx(p) {
     p.appendChild(el('<div class="help">Pick an effect to run it on the selected fixtures, in selection order (the order you clicked them, or the group’s order). Adjust it, then record it into a cue like any other value.</div>'));
     const over = ui.fxOver;
-    const grid = el('<div class="sgrid"></div>');
-    const num = (label, key, def, min, max, step) => {
-      const f = el(`<div class="field"><label>${label}</label><input type="number" step="${step}" min="${min}" max="${max}" placeholder="${def}"></div>`);
-      const i = f.querySelector('input'); i.value = over[key] ?? '';
-      i.oninput = () => { if (i.value === '') delete over[key]; else over[key] = Number(i.value); reapply(); };
-      return f;
-    };
-    grid.append(num('Rate (BPM)', 'rate', 'from FX', 1, 600, 1), num('Size (0–1)', 'size', 'from FX', 0, 1, 0.05), num('Spread (°)', 'spread', 'from FX', 0, 720, 15), num('Wings', 'wings', 'from FX', 1, 8, 1));
-    p.appendChild(grid);
-    const dirRow = el('<div class="btnrow"></div>');
-    dirRow.append(btn('Direction ⇄', () => { over.dir = (over.dir || 1) * -1; reapply(); }), btn('Reset overrides', () => { ui.fxOver = {}; renderProgrammer(); }));
-    p.appendChild(dirRow);
-    function reapply() { // re-run running programmer FX with new overrides
-      const done = new Set();
-      for (const inst of lighting.progFx.values()) {
-        const k = inst.ref.fx + JSON.stringify(inst.ref.targets);
-        if (done.has(k)) continue; done.add(k);
-        lighting.progFxApply(inst.ref.fx, { ...inst.ref.over, ...over }, inst.ref.targets.fixtures);
-      }
-    }
+    fxOverrides(p);
     for (const kind of ['intensity', 'position', 'colour', 'beam']) {
       const list = L().fx.filter((x) => x.kind === kind);
       if (!list.length) continue;
@@ -395,15 +474,14 @@
       for (const fx of list) {
         const running = lighting.selection.some((fid) => { const r = lighting.progFx.get(fid + '|' + kind); return r && r.ref.fx === fx.id; });
         const t = el(`<button class="tile ${running ? 'on' : ''}"><span class="tname">${esc(fx.name)}</span></button>`);
-        t.onclick = () => { if (!lighting.selection.length) { log('Select fixtures first'); return; } lighting.progFxApply(fx.id, over); };
+        t.onclick = () => { if (!lighting.selection.length) { log('Select fixtures first'); return; } lighting.progFxApply(fx.id, ui.fxOver); };
         tiles.appendChild(t);
       }
       const stop = btn('Stop', () => lighting.progFxStop(kind)); stop.className = 'tile add';
       tiles.appendChild(stop);
       p.appendChild(sec);
     }
-    const running = [...new Set([...lighting.progFx.values()].map((i) => i.def.name + ' · ' + i.ref.targets.fixtures.length + ' fixtures'))];
-    p.appendChild(el(`<div class="help">Running in programmer: ${running.length ? esc(running.join(', ')) : 'none'}. Edit FX on the Palettes tab.</div>`));
+    p.appendChild(el('<div class="help">Edit the FX themselves on the Palettes &amp; FX tab.</div>'));
   }
 
   // raw channels
@@ -432,7 +510,7 @@
     const live = group ? engine.liveInstance(group.id) : null;
     const tlTime = live ? live.position() : tl && tl.cursor !== null ? tl.cursor : null;
     openModal(`<h2>Record light cue</h2>
-      <div class="row2"><div class="field"><label>Name</label><input id="rcName" value="Look"></div><div class="field"><label>Fade (s)</label><input id="rcFade" type="number" step="0.1" value="2"></div></div>
+      <div class="row2"><div class="field"><label>Name</label><input id="rcName" value="Look ${allCues().filter((c) => c.type === 'light').length + 1}"></div><div class="field"><label>Fade (s)</label><input id="rcFade" type="number" step="0.1" value="2"></div></div>
       <div class="check"><input type="checkbox" id="rcBlock"><label for="rcBlock">Block – everything not in this cue goes to its default (blackout for intensity)</label></div>
       <div class="check"><input type="checkbox" id="rcSel"><label for="rcSel">Only record the selected fixtures</label></div>
       <div class="btnrow" style="margin-top:14px;flex-direction:column;align-items:stretch">
@@ -452,18 +530,18 @@
         if (sel && sel.parent) { // a cue inside a group is selected: add after its group
           const top = sel.parent; const i = state.show.cues.indexOf(top); state.show.cues.splice(i + 1, 0, cue); markDirty(); select(cue.id);
         } else insertCue(cue);
-        closeModal(); log(`Recorded light cue “${cue.name}”`); setTab('cues');
+        closeModal(); log(`Recorded light cue “${cue.name}”`); toast(`Recorded light cue${cue.number ? ' ' + cue.number : ''} “${cue.name}”`);
       };
       if (group) $('#rcTl', root).onclick = () => {
         const cue = makeCue('light', { name: $('#rcName', root).value || 'Look', light: data(), preWait: Math.max(0, Math.round((tlTime || 0) * 100) / 100) });
         group.children.push(cue);
         const master = ShowEngine.findMasterCue(group, resolvePath);
         group.children.sort((a, b) => (a === master ? -1 : b === master ? 1 : (a.atAudioEnd ? 1e9 : Number(a.preWait) || 0) - (b.atAudioEnd ? 1e9 : Number(b.preWait) || 0)));
-        state.collapsed.delete(group.id); markDirty(); select(cue.id); closeModal(); log(`Recorded “${cue.name}” at ${fmtT(cue.preWait)} in ${group.number || group.name}`); setTab('cues');
+        state.collapsed.delete(group.id); markDirty(); select(cue.id); closeModal(); log(`Recorded “${cue.name}” at ${fmtT(cue.preWait)} in ${group.number || group.name}`); toast(`Recorded “${cue.name}” at ${fmtT(cue.preWait)} in ${group.number || group.name}`);
       };
       if (existing) {
-        $('#rcMerge', root).onclick = () => { const d = data(); lighting.mergeLight(existing.light = existing.light || emptyLight(), d); markDirty(); renderList(); renderInspector(); closeModal(); log(`Updated “${existing.name}”`); };
-        $('#rcReplace', root).onclick = () => { const d = data(); existing.light = { ...existing.light, groups: d.groups, fixtures: d.fixtures, fx: d.fx }; markDirty(); renderList(); renderInspector(); closeModal(); log(`Replaced “${existing.name}”`); };
+        $('#rcMerge', root).onclick = () => { const d = data(); lighting.mergeLight(existing.light = existing.light || emptyLight(), d); markDirty(); renderList(); renderInspector(); closeModal(); log(`Updated “${existing.name}”`); toast(`Updated “${existing.name}”`); };
+        $('#rcReplace', root).onclick = () => { const d = data(); existing.light = { ...existing.light, groups: d.groups, fixtures: d.fixtures, fx: d.fx }; markDirty(); renderList(); renderInspector(); closeModal(); log(`Replaced “${existing.name}”`); toast(`Replaced “${existing.name}”`); };
       }
     });
   }
@@ -487,13 +565,13 @@
         // the selection now uses the palette
         lighting.progPalette(pal, lighting.selection.filter((f) => pal.byFixture[f]));
         markDirty(); closeModal(); if (ex) lighting.refreshPalette(ex.id); renderProgrammer(); if (ui.tab === 'palettes') renderPalettes();
-        log(`${ex ? 'Updated' : 'Recorded'} ${KIND_LABEL[kind].toLowerCase()} palette “${pal.name}”`);
+        log(`${ex ? 'Updated' : 'Recorded'} ${KIND_LABEL[kind].toLowerCase()} palette “${pal.name}”`); toast(`${ex ? 'Updated' : 'Recorded'} ${KIND_LABEL[kind].toLowerCase()} palette “${pal.name}”`);
       };
     });
   }
 
   // ---------- palettes screen ----------
-  function renderPalettes() { renderPalCols(); renderPalEditor(); }
+  function renderPalettes() { renderPalCols(); renderPalSide(); }
   function renderPalCols() {
     const root = $('#palCols'); if (!root) return;
     root.innerHTML = '';
@@ -522,10 +600,53 @@
     $('#palEditToggle').classList.toggle('on', !!ui.palEditMode);
     $('#palSel').textContent = selectionText();
   }
+  // Right-hand side of the Palettes & FX page: group tiles, then intensity + FX speed (or the editor
+  // for the tile being edited), then the record / clear buttons. Select a group, click palettes, record.
+  function renderPalGroups() {
+    const root = $('#palGroups'); if (!root) return;
+    root.innerHTML = '<div class="palcol-h"><span>Groups</span></div>';
+    const tiles = el('<div class="tiles gtiles"></div>');
+    const same = (ids) => ids.length && ids.length === lighting.selection.length && ids.every((f) => lighting.selection.includes(f));
+    const tile = (name, sub, ids, onSel) => {
+      const t = el(`<button class="tile gtile"><span class="tname">${esc(name)}</span><span class="tnum">${esc(sub)}</span></button>`);
+      t.title = 'Click to select · shift-click to add to the selection';
+      if (same(ids)) t.classList.add('on');
+      t.onclick = (e) => { onSel(); lighting.select(ids, e.shiftKey || e.metaKey || e.ctrlKey ? 'add' : 'set'); };
+      tiles.appendChild(t);
+    };
+    tile('All', `${L().fixtures.length}`, L().fixtures.map((f) => f.id), () => { ui.lastGroup = null; });
+    for (const gr of L().groups) tile(gr.name, `${gr.fixtures.length}`, [...gr.fixtures], () => { ui.lastGroup = gr.id; ui.stepIdx = -1; });
+    const none = btn('Deselect', () => lighting.select([])); none.className = 'tile add'; tiles.appendChild(none);
+    root.appendChild(tiles);
+    if (!L().groups.length) root.appendChild(el('<div class="help">Make groups on the Patch tab (or Auto-create).</div>'));
+  }
+  function renderPalSide() {
+    renderPalGroups();
+    renderPalEditor();
+    const bl = $('#palBlind'); if (bl) { bl.classList.toggle('on', lighting.blind); bl.textContent = lighting.blind ? 'Blind ON' : 'Blind'; }
+  }
+  function palQuickControls(box) {
+    if (!L().fixtures.length) { box.appendChild(el('<div class="help">Patch some fixtures first (Patch tab).</div>')); return; }
+    box.appendChild(el(`<div class="help">${lighting.selection.length ? 'Click' : '<b>Select a group above</b>, then click'} palettes to build the look, then <b>Record cue</b>. Turn on <b>Edit</b> (or Alt-click a tile) to change a palette or FX.</div>`));
+    const lv = firstValue('dimmer');
+    const inten = numSlider('Intensity', { min: 0, max: 100, step: 1, unit: '%', value: lv === null ? null : Math.round(lv * 100), shown: 0, onchange: (v) => lighting.progSet({ dimmer: v / 100 }) });
+    inten.dataset.quick = 'intensity';
+    box.appendChild(inten);
+    const row = el('<div class="btnrow"></div>');
+    for (const v of [0, 25, 50, 75, 100]) row.appendChild(btn(v === 0 ? 'Out' : v === 100 ? 'Full' : v + '%', () => { lighting.progSet({ dimmer: v / 100 }); inten.setValue(v); }));
+    box.appendChild(row);
+    box.appendChild(el('<h4>FX</h4>'));
+    fxOverrides(box);
+  }
   function renderPalEditor() {
-    const box = $('#palEditor'); box.innerHTML = '';
+    const box = $('#palSideBody'); if (!box) return;
+    box.innerHTML = '';
     const pe = ui.palEdit;
-    if (!pe) { box.appendChild(el('<div class="help">Click a tile to apply it to the selected fixtures. Turn on <b>Edit</b> (or Alt-click a tile) to rename, update or delete it.</div>')); return; }
+    $('#palEditor').classList.toggle('editing', !!pe);
+    if (!pe) { palQuickControls(box); return; }
+    const head = el('<div class="paledit-head"></div>');
+    head.appendChild(btn('✓ Done editing', () => { ui.palEdit = null; renderPalettes(); }));
+    box.appendChild(head);
     if (pe.type === 'pal') {
       const pal = lighting.palette(pe.id); if (!pal) { ui.palEdit = null; return renderPalEditor(); }
       box.appendChild(el(`<h3>${KIND_LABEL[pal.kind]} palette</h3>`));
@@ -561,22 +682,21 @@
       box.appendChild(el('<h3>FX</h3>'));
       box.appendChild(field('Name', bindInput(fx, 'name', { after: () => renderPalettesSoon() })));
       box.appendChild(field('Acts on', bindInput(fx, 'kind', { type: 'select', options: [['intensity', 'Intensity'], ['position', 'Position (pan/tilt)'], ['colour', 'Colour'], ['beam', 'Beam attribute']], rerender: true, after: () => renderPalettesSoon(true) })));
-      if (fx.kind === 'intensity' || fx.kind === 'beam') box.appendChild(field('Waveform', bindInput(fx, 'wave', { type: 'select', options: [['sine', 'Sine (smooth)'], ['square', 'Square (on/off)'], ['pulse', 'Pulse (flash and decay)'], ['chase', 'Chase (one at a time)'], ['saw', 'Saw up'], ['ramp', 'Ramp down'], ['triangle', 'Triangle'], ['random', 'Random (sparkle)']] })));
-      if (fx.kind === 'beam') box.appendChild(field('Attribute', bindInput(fx, 'attr', { type: 'select', options: ['zoom', 'focus', 'iris', 'frost', 'goborot', 'prismrot'].map((a) => [a, F.ATTR_LABEL[a]]) })));
+      if (fx.kind === 'intensity' || fx.kind === 'beam') box.appendChild(field('Waveform', bindInput(fx, 'wave', { type: 'select', after: () => lighting.retuneFx(fx.id), options: [['sine', 'Sine (smooth)'], ['square', 'Square (on/off)'], ['pulse', 'Pulse (flash and decay)'], ['chase', 'Chase (one at a time)'], ['saw', 'Saw up'], ['ramp', 'Ramp down'], ['triangle', 'Triangle'], ['random', 'Random (sparkle)']] })));
+      if (fx.kind === 'beam') box.appendChild(field('Attribute', bindInput(fx, 'attr', { type: 'select', after: () => lighting.retuneFx(fx.id), options: ['zoom', 'focus', 'iris', 'frost', 'goborot', 'prismrot'].map((a) => [a, F.ATTR_LABEL[a]]) })));
       if (fx.kind === 'position') {
-        box.appendChild(field('Path', bindInput(fx, 'path', { type: 'select', options: [['circle', 'Circle'], ['oval', 'Oval'], ['eight', 'Figure 8'], ['square', 'Square'], ['triangle', 'Triangle'], ['diagonal', 'Diagonal sweep'], ['pan', 'Pan sweep'], ['tilt', 'Tilt sweep']] })));
-        box.appendChild(field('Tilt size relative to pan (1 = same)', bindInput(fx, 'tiltRatio', { type: 'number', step: '0.1', placeholder: '1', allowBlank: true }), 'Below 1 squashes the shape (a circle becomes an oval); 0 makes it pan only.'));
+        box.appendChild(field('Path', bindInput(fx, 'path', { type: 'select', after: () => lighting.retuneFx(fx.id), options: [['circle', 'Circle'], ['oval', 'Oval'], ['eight', 'Figure 8'], ['square', 'Square'], ['triangle', 'Triangle'], ['diagonal', 'Diagonal sweep'], ['pan', 'Pan sweep'], ['tilt', 'Tilt sweep']] })));
+        box.appendChild(field('Tilt size relative to pan (1 = same)', bindInput(fx, 'tiltRatio', { type: 'number', step: '0.1', placeholder: '1', allowBlank: true, after: () => lighting.retuneFx(fx.id) }), 'Below 1 squashes the shape (a circle becomes an oval); 0 makes it pan only.'));
       }
       if (fx.kind === 'colour') {
-        box.appendChild(field('Colours (hex, comma separated)', (() => { const i = document.createElement('input'); i.value = (fx.colours || []).join(', '); i.oninput = () => { fx.colours = i.value.split(/[ ,]+/).filter((x) => F.hexToRgb(x)).map((x) => (x.startsWith('#') ? x : '#' + x)); markDirty(); }; return i; })()));
-        box.appendChild(field('Between colours', bindInput(fx, 'colourMode', { type: 'select', options: [['step', 'Snap'], ['fade', 'Fade']] })));
+        box.appendChild(field('Colours (hex, comma separated)', (() => { const i = document.createElement('input'); i.value = (fx.colours || []).join(', '); i.oninput = () => { fx.colours = i.value.split(/[ ,]+/).filter((x) => F.hexToRgb(x)).map((x) => (x.startsWith('#') ? x : '#' + x)); markDirty(); lighting.retuneFx(fx.id); }; return i; })()));
+        box.appendChild(field('Between colours', bindInput(fx, 'colourMode', { type: 'select', after: () => lighting.retuneFx(fx.id), options: [['step', 'Snap'], ['fade', 'Fade']] })));
       }
-      const g = el('<div class="row2"></div>');
-      g.append(field('Rate (BPM)', bindInput(fx, 'rate', { type: 'number', step: '1' })), field('Size (0–1)', bindInput(fx, 'size', { type: 'number', step: '0.05' })),
-        field('Spread (° across fixtures)', bindInput(fx, 'spread', { type: 'number', step: '15' })), field('Wings (mirror groups)', bindInput(fx, 'wings', { type: 'number', step: '1' })));
-      if (fx.kind !== 'position' && fx.kind !== 'colour') g.append(field('Duty (square, 0–1)', bindInput(fx, 'duty', { type: 'number', step: '0.05' })));
-      g.append(field('Direction', bindInput(fx, 'dir', { type: 'select', options: [['1', 'Forward'], ['-1', 'Reverse']], after: () => { fx.dir = Number(fx.dir); } })));
-      box.appendChild(g);
+      const setFx = (key) => (v) => { fx[key] = v; markDirty(); lighting.retuneFx(fx.id); };
+      const keys = [...FX_KEYS.map(([k, l, o]) => [k, k === 'spread' ? 'Spread (across fixtures)' : k === 'wings' ? 'Wings (mirror groups)' : l, o])];
+      if (fx.kind !== 'position' && fx.kind !== 'colour') keys.push(['duty', 'Duty (square wave)', { min: 0.05, max: 0.95, step: 0.01, unit: '', def: 0.5 }]);
+      for (const [k, label, o] of keys) box.appendChild(numSlider(label, { ...o, value: fx[k] ?? o.def, onchange: setFx(k) }));
+      box.appendChild(field('Direction', bindInput(fx, 'dir', { type: 'select', options: [['1', 'Forward'], ['-1', 'Reverse']], after: () => { fx.dir = Number(fx.dir); lighting.retuneFx(fx.id); } })));
       box.appendChild(el('<div class="help"><b>Fanning:</b> Spread offsets each fixture along the effect – 0 = all in step, 180 = alternate fixtures opposite, 360 = evenly spaced (a chase or a wave). Wings mirrors the spread from the centre (2 = both halves move out from the middle). Changes apply to every cue that uses this FX.</div>'));
       const row = el('<div class="btnrow"></div>');
       row.append(btn('Run on selection', () => lighting.progFxApply(fx.id, ui.fxOver)), btn('Duplicate', () => { const c = { ...JSON.parse(JSON.stringify(fx)), id: nid('fx'), name: fx.name + ' copy' }; L().fx.push(c); markDirty(); ui.palEdit = { type: 'fx', id: c.id }; renderPalettes(); }),
@@ -1073,9 +1193,9 @@
 
   // ---------- keyboard on lighting tabs ----------
   function handleKey(e) {
-    if (ui.tab !== 'programmer') return false;
+    if (ui.tab !== 'programmer' && ui.tab !== 'palettes') return false;
     const k = e.key.toLowerCase();
-    if (k === 'c' && !e.metaKey && !e.ctrlKey) { lighting.progClear(); log('Programmer cleared'); return true; }
+    if (k === 'c' && !e.metaKey && !e.ctrlKey) { lighting.progClear(); log('Programmer cleared'); toast('Programmer cleared'); return true; }
     if (k === 'l' && !e.metaKey && !e.ctrlKey) { lighting.locate(); return true; }
     if (k === 'r' && !e.metaKey && !e.ctrlKey) { recordCueDialog(); return true; }
     if (k === ']' ) { stepSel(1); return true; }
@@ -1091,7 +1211,7 @@
     plotCanvas = $('#plotCanvas'); plotCtx = plotCanvas.getContext('2d');
     plotEvents(); patchEvents();
     new ResizeObserver(requestPlot).observe(plotCanvas);
-    $('#progClear').onclick = () => { lighting.progClear(); log('Programmer cleared'); };
+    $('#progClear').onclick = () => { lighting.progClear(); log('Programmer cleared'); toast('Programmer cleared'); };
     $('#progLocate').onclick = () => lighting.locate();
     $('#progRecord').onclick = recordCueDialog;
     $('#progRecPal').onclick = () => recordPaletteDialog(ui.feat === 'fx' || ui.feat === 'raw' ? 'all' : ui.feat);
@@ -1104,10 +1224,16 @@
     };
     $('#progBlackout').onclick = () => { lighting.blackout = !lighting.blackout; renderSelBar(); };
     $('#plotArrange').onclick = () => { ui.arrange = !ui.arrange; renderSelBar(); };
+    $('#plotLabels').onclick = () => { ui.labels = !ui.labels; try { localStorage.setItem('showcue.plotLabels', ui.labels ? '1' : '0'); } catch (e) {} renderSelBar(); requestPlot(); };
     $('#selPrev').onclick = () => stepSel(-1); $('#selNext').onclick = () => stepSel(1);
     $('#selNone').onclick = () => lighting.select([]);
     const gm = $('#progGM'); gm.oninput = () => { lighting.gm = Number(gm.value) / 100; $('#progGMv').textContent = gm.value + '%'; };
     $('#palEditToggle').onclick = () => { ui.palEditMode = !ui.palEditMode; renderPalettes(); };
+    $('#palRecord').onclick = recordCueDialog;
+    $('#palRecPal').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); ContextMenu.show(r.left, r.top - 4 - 5 * 30, ['intensity', 'colour', 'position', 'beam', 'all'].map((k) => ({ label: k === 'all' ? 'Preset (everything)' : KIND_LABEL[k] + ' palette', action: () => recordPaletteDialog(k) }))); };
+    $('#palLocate').onclick = () => lighting.locate();
+    $('#palClear').onclick = () => { lighting.progClear(); log('Programmer cleared'); toast('Programmer cleared'); };
+    $('#palBlind').onclick = () => $('#progBlind').click();
     $('#palAuto').onclick = autoSetupDialog;
     lighting.onChange((what) => {
       if (what === 'selection' || what === 'programmer') {
@@ -1118,7 +1244,13 @@
             const a = document.activeElement;
             if (!(a && a.type === 'range' && a.closest('#featPanel')) && !(a && a.closest && a.closest('.xypad'))) renderProgrammer(); else { renderGroupBar(); renderSelBar(); }
           }
-          if (ui.tab === 'palettes') { $('#palSel').textContent = selectionText(); }
+          if (ui.tab === 'palettes') {
+            $('#palSel').textContent = selectionText();
+            renderPalCols(); renderPalGroups();
+            // refresh the intensity / FX controls unless one is being dragged or typed in
+            const a = document.activeElement;
+            if (!ui.palEdit && !(a && a.closest && a.closest('#palSideBody') && a.matches('input'))) renderPalEditor();
+          }
         }, what === 'selection' ? 0 : 120);
         requestPlot();
       }

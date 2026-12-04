@@ -133,6 +133,7 @@
           <button id="selPrev" title="Previous fixture in the group ([)">◀</button>
           <button id="selNext" title="Next fixture in the group (])">▶</button>
           <button id="selNone">Deselect</button>
+          <button id="plotLabels" title="Show fixture names and levels under each fixture">Names</button>
           <button id="plotArrange" title="Drag fixtures to arrange the plot">Arrange plot</button>
         </div>
       </div>
@@ -157,7 +158,17 @@
 
   <div id="tab-palettes" class="tabpane hidden">
     <div class="palbar"><span id="palSel" class="selinfo"></span><button id="palEditToggle" title="Edit mode: clicking a tile opens it for editing">Edit</button><button id="palAuto">Auto-create…</button><span class="help">Click a tile to apply it to the selected fixtures. Alt-click to edit it.</span></div>
-    <div class="palwrap"><div id="palCols" class="palcols"></div><aside id="palEditor" class="paleditor"></aside></div>
+    <div class="palwrap"><div id="palCols" class="palcols"></div><aside id="palEditor" class="paleditor">
+      <div id="palGroups" class="palgroups"></div>
+      <div id="palSideBody" class="palside-body"></div>
+      <div class="recbar">
+        <button id="palRecord" class="primary" title="Record the programmer into a light cue (R)">● Record cue</button>
+        <button id="palRecPal" title="Record the programmer into a palette">Record palette ▾</button>
+        <button id="palLocate" title="Selected fixtures to full, open white, centred (L)">Locate</button>
+        <button id="palClear" title="Clear the programmer (C)">Clear</button>
+        <button id="palBlind" title="Blind: program without changing the rig – cues keep playing on stage">Blind</button>
+      </div>
+    </aside></div>
   </div>
 
   <div id="tab-patch" class="tabpane hidden">

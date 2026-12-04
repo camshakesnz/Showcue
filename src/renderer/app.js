@@ -398,6 +398,13 @@ function log(msg, cls = '') {
   if (cls === 'err' && !Layout.logOpen) { logUnseen++; const b = $('#logBadge'); if (b) { b.textContent = logUnseen > 99 ? '99+' : logUnseen; b.classList.remove('hidden'); } }
 }
 let logUnseen = 0;
+// a short message at the bottom of the window (for things like "Recorded light cue 12")
+function toast(msg, ms = 2200) {
+  let t = document.getElementById('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
 function clearLogBadge() { logUnseen = 0; const b = $('#logBadge'); if (b) b.classList.add('hidden'); }
 function logText() { return [...$('#log').childNodes].reverse().map((n) => n.textContent).join('\n'); }
 function copyText(t) { if (window.api.copyText) window.api.copyText(t); else navigator.clipboard.writeText(t).catch(() => {}); }

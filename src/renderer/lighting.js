@@ -311,6 +311,29 @@
       if (def.kind === 'intensity') this.progSetEach((inf) => (this.outputValue(inf.fix.id, 'dimmer') || 0) < 0.05 && this.progValue(inf.fix.id, 'dimmer') === undefined ? { dimmer: 1 } : null, fids);
       this.emit('programmer');
     }
+    // Re-read a running effect's settings, keeping its phase so a speed change doesn't make it jump.
+    retune(inst, at = now()) {
+      const old = inst.def || {}, def = this.fxDef(inst.ref);
+      const el = (at - inst.t0) / 1000, r0 = Number(old.rate) || 60, r1 = Number(def.rate) || 60;
+      def.offset = (Number(old.offset) || 0) + (r0 !== r1 ? el * (r0 - r1) / 60 : 0);
+      inst.def = def;
+    }
+    // Override one setting (rate, size, spread, wings, dir…) on every running programmer FX;
+    // null puts it back to the FX's own value.
+    progFxSetOver(key, value) {
+      const at = now(), refs = new Set();
+      for (const inst of this.progFx.values()) {
+        if (!refs.has(inst.ref)) { refs.add(inst.ref); inst.ref.over = inst.ref.over || {}; if (value === null || value === undefined) delete inst.ref.over[key]; else inst.ref.over[key] = value; }
+        this.retune(inst, at);
+      }
+    }
+    // After an FX tile is edited: running cues and the programmer pick up the change straight away.
+    retuneFx(fxId) {
+      const at = now();
+      for (const m of [this.stageFx, this.progFx]) for (const inst of m.values()) if (inst.ref && inst.ref.fx === fxId) this.retune(inst, at);
+    }
+    // the first running programmer FX's value for a setting (what an override slider shows when unset)
+    progFxValue(key) { for (const inst of this.progFx.values()) if (inst.def && inst.def[key] !== undefined) return inst.def[key]; return undefined; }
     progFxStop(kind, fids = this.selection) {
       for (const fid of fids) { if (kind) this.progFx.delete(fid + '|' + kind); else for (const k of Object.keys(F.FEATURES)) this.progFx.delete(fid + '|' + k); }
       this.emit('programmer');

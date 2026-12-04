@@ -216,11 +216,12 @@ To refresh the bundled libraries, run `node tools/update-fixture-library.js`.
 ### Programmer
 
 - **Stage plot:** click or drag a box to select fixtures. **Arrange plot** lays them out like the rig. Group buttons select whole groups, and ◀ ▶ (or `[` `]`) step through a group one fixture at a time.
+- **What the rig is doing:** each fixture on the plot is filled with the colour it's outputting. The ring round it shows its intensity, and its name and level (%) sit underneath. Moving lights show a line for pan and tilt. A yellow outer ring means selected, and a red edge means the fixture is in the programmer. **Names** turns the labels off for a crowded plot.
 - **Intensity, Colour, Position, Beam and Raw tabs:**
   - Colour: picks and swatches convert automatically for RGB(W/A), CMY, hue/saturation and colour-wheel fixtures.
   - Position: a pan/tilt pad, with fan pan and fan tilt.
   - Beam: gobo, prism and shutter slots, plus focus, zoom, iris and frost.
-- **FX tab:** effects run on the selection in the order you selected it.
+- **FX tab:** effects run on the selection in the order you selected it. **Speed** (BPM), **Size**, **Spread** and **Wings** are sliders with a number box for an exact value, and **Tap** sets the speed from the beat. They change the FX running in the programmer straight away, without a jump, and are recorded with the cue. Greyed values are the FX's own; ↺ goes back to them.
 - **Locate (L)** brings the selection to full, open white and centred. **Clear (C)** empties the programmer.
 - **Blind** lets you edit without changing the stage (see below).
 - **Grand master** and **Blackout**.
@@ -244,6 +245,7 @@ Run it again after re-patching. It updates the palettes it made itself, and it n
 
 ### Palettes & FX
 
+- **Building looks on one page:** the right-hand side of the Palettes & FX tab has the **groups** as tiles, an **intensity** fader, the FX speed controls, and **Record cue**, **Record palette**, **Locate**, **Clear** and **Blind**. Select a group, click the palettes you want, set the level, then Record cue. You stay on the page to build the next look, and new cues go after the one you just recorded. R, L and C work here too.
 - **Palette types:** Intensity, Colour, Position, Beam, plus Presets that hold every attribute.
 - **Cues reference palettes:** updating a palette updates every cue that uses it, live on stage.
 - **Colour palettes** keep a colour, so a fixture that wasn't in the palette when it was recorded still gets the right colour, converted for its type.
@@ -253,7 +255,7 @@ Run it again after re-patching. It updates the palettes it made itself, and it n
   - Position paths: circle, oval, figure 8, square, triangle, diagonal sweep, pan sweep, tilt sweep, ballyhoo, fan sweep. Tilt size relative to pan squashes or stretches any shape.
   - Colour: rainbow, chase.
   - Beam: zoom breathe.
-  - Each effect has rate (BPM), size, spread, wings and direction. Edit an FX in the library and every cue using it follows.
+  - Each effect has speed (BPM), size, spread, wings and direction, set with sliders or typed numbers. Edit an FX in the library and every cue using it follows, live on stage.
 - **Fanning:** spread offsets each fixture along the effect. At 0° all fixtures move together, at 180° alternate fixtures move opposite, and at 360° they're evenly spaced, for chases and waves. **Wings** mirrors the spread out from the centre.
 
 ### Light cues
