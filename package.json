@@ -18,7 +18,7 @@
   "devDependencies": {
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8",
-    "node-gyp": "^11.5.0"
+    "node-gyp": "^13.1.0"
   },
   "build": {
     "appId": "nz.co.shakes.showcue",
