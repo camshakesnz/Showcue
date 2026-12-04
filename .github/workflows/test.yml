@@ -17,3 +17,30 @@ jobs:
       - run: npm install
         working-directory: companion-module
       - run: npm test
+
+  # The DeckLink addon is an optional dependency, and npm hides a failed build of one,
+  # so compile it on its own here where any compiler error shows in full.
+  decklink-addon:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Compile the DeckLink addon
+        working-directory: native/decklink
+        shell: bash
+        run: |
+          npm install --ignore-scripts
+          npx --yes node-gyp rebuild --verbose 2>&1 | tail -150
+          test -f build/Release/showcue_decklink.node
+      - name: Load it
+        working-directory: native/decklink
+        shell: bash
+        run: node -e "const d=require('./'); console.log('info', d.info()); const p=d._convert(Buffer.from([255,255,255,255,0,0,255,255,0,0,0,255,0,0,0,255]),2,2,2,2,true); console.log('yuv', [...p]); if(p[1]!==235) process.exit(1)"
