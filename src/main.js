@@ -6,6 +6,9 @@ const os = require('os');
 const dgram = require('dgram');
 const { Readable } = require('stream');
 const osc = require('./osc');
+const { DmxOutput, interfaces: netInterfaces } = require('./dmx');
+const { readZipEntry } = require('./unzip');
+const dmx = new DmxOutput();
 
 const SCHEME = 'showcue';
 if (process.env.SHOWCUE_USERDATA) app.setPath('userData', process.env.SHOWCUE_USERDATA);
@@ -32,6 +35,8 @@ const defaultSettings = {
   oscInPort: 53000,
   oscInEnabled: true,
   backupMode: false,
+  dmxEnabled: false,
+  dmxIface: '',
   lastShowPath: null,
   recent: []
 };
@@ -124,6 +129,10 @@ function localIPs() {
   return out;
 }
 
+function applyDmxSettings() {
+  dmx.configure({ enabled: settings.dmxEnabled, blocked: settings.backupMode, iface: settings.dmxIface || '', sourceName: `ShowCue (${os.hostname()})` });
+}
+
 // ---------- windows ----------
 function createMainWindow() {
   mainWin = new BrowserWindow({
@@ -137,6 +146,11 @@ function createMainWindow() {
     setTimeout(async () => {
       try {
         if (process.env.SHOWCUE_SNAPSHOT_JS) await mainWin.webContents.executeJavaScript(process.env.SHOWCUE_SNAPSHOT_JS);
+        for (const [name, js] of JSON.parse(process.env.SHOWCUE_SNAPSHOT_STEPS || '[]')) {
+          await mainWin.webContents.executeJavaScript(js);
+          await new Promise((r) => setTimeout(r, 1200));
+          fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, name + '.png'), (await mainWin.webContents.capturePage()).toPNG());
+        }
         await new Promise((r) => setTimeout(r, 2500));
         fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'main.png'), (await mainWin.webContents.capturePage()).toPNG());
         if (outWin) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'output.png'), (await outWin.webContents.capturePage()).toPNG());
@@ -232,6 +246,7 @@ function registerIpc() {
     settings = { ...settings, ...patch };
     saveSettings();
     if (before.oscInPort !== settings.oscInPort || before.oscInEnabled !== settings.oscInEnabled) startOscIn();
+    applyDmxSettings();
     return settings;
   });
   ipcMain.handle('app:info', () => ({ platform: process.platform, version: app.getVersion(), ips: localIPs(), oscIn: oscInStatus, hostname: os.hostname() }));
@@ -306,6 +321,32 @@ function registerIpc() {
   });
   ipcMain.handle('osc:parse', (e, text) => osc.parseArgs(text));
 
+  // ----- lighting: DMX output -----
+  ipcMain.on('dmx:frame', (e, { universe, data }) => dmx.setFrame(Number(universe), data));
+  ipcMain.handle('dmx:outputs', (e, { outputs, sourceName }) => { dmx.configure({ outputs, sourceName }); return dmx.status(); });
+  ipcMain.handle('dmx:status', () => dmx.status());
+  ipcMain.handle('dmx:interfaces', () => netInterfaces());
+
+  // ----- lighting: fixture library -----
+  const libRoot = path.join(__dirname, 'fixtures');
+  ipcMain.handle('fixtures:index', () => { try { return JSON.parse(fs.readFileSync(path.join(libRoot, 'index.json'), 'utf8')); } catch (err) { return { fixtures: [] }; } });
+  ipcMain.handle('fixtures:read', (e, rel) => {
+    const full = path.normalize(path.join(libRoot, rel));
+    if (!full.startsWith(libRoot)) throw new Error('bad path');
+    return fs.readFileSync(full, 'utf8');
+  });
+  ipcMain.handle('fixtures:import', async () => {
+    const r = await dialog.showOpenDialog(mainWin, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Fixture files (QLC+, Open Fixture Library, GDTF)', extensions: ['qxf', 'json', 'gdtf'] }] });
+    if (r.canceled) return [];
+    return r.filePaths.map((p) => {
+      const ext = path.extname(p).toLowerCase();
+      try {
+        if (ext === '.gdtf') return { name: path.basename(p), kind: 'gdtf', text: readZipEntry(fs.readFileSync(p), 'description.xml').toString('utf8') };
+        return { name: path.basename(p), kind: ext === '.qxf' ? 'qxf' : 'ofl', text: fs.readFileSync(p, 'utf8') };
+      } catch (err) { return { name: path.basename(p), error: String(err.message || err) }; }
+    });
+  });
+
   ipcMain.handle('displays:list', () => {
     const prim = screen.getPrimaryDisplay().id;
     return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: `${d.label || 'Display ' + (i + 1)} – ${d.bounds.width}×${d.bounds.height}${d.id === prim ? ' (main screen)' : ''}`, primary: d.id === prim }));
@@ -340,6 +381,7 @@ else {
     buildMenu();
     createMainWindow();
     startOscIn();
+    applyDmxSettings();
     powerSaveBlocker.start('prevent-display-sleep');
     screen.on('display-added', () => mainWin && mainWin.webContents.send('displays:changed'));
     screen.on('display-removed', () => mainWin && mainWin.webContents.send('displays:changed'));

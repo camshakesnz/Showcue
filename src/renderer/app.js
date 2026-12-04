@@ -5,7 +5,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const newId = () => 'c' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const COLORS = ['', '#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7', '#ec4899', '#94a3b8'];
-const TYPE_LABEL = { audio: 'AUDIO', video: 'VIDEO', osc: 'OSC', group: 'GROUP', fade: 'FADE', stop: 'STOP', memo: 'MEMO' };
+const TYPE_LABEL = { audio: 'AUDIO', video: 'VIDEO', osc: 'OSC', light: 'LIGHT', group: 'GROUP', fade: 'FADE', stop: 'STOP', memo: 'MEMO' };
 
 const state = {
   show: null, showPath: null, dirty: false, selectedId: null, playhead: 0, mode: 'edit',
@@ -60,11 +60,12 @@ function makeCue(type, extra = {}) {
     video: { file: '', level: 0, fadeIn: 0, fadeOut: 0, start: 0, end: 0, loop: false, fit: 'contain', holdLastFrame: false, imageDuration: 0 },
     osc: { destination: (state.show && state.show.settings.oscDestinations[0] || {}).id || '', address: '/hog/playback/go/0', args: '' },
     group: { children: [] },
+    light: { light: LightingEngine.emptyLight() },
     fade: { target: '', level: -60, opacity: '', duration: 3, stopWhenDone: true },
     stop: { target: '', fade: 0 },
     memo: {}
   };
-  const names = { audio: 'Audio', video: 'Video', osc: 'Lighting cue', group: 'Timeline group', fade: 'Fade', stop: 'Stop all', memo: 'Memo' };
+  const names = { audio: 'Audio', video: 'Video', osc: 'OSC cue', light: 'Look', group: 'Timeline group', fade: 'Fade', stop: 'Stop all', memo: 'Memo' };
   return { ...base, name: names[type] || '', ...byType[type], ...extra };
 }
 function walk(cues, fn, parent = null) {
@@ -101,7 +102,10 @@ async function loadShow(data, path) {
   const abs = list.map((c) => c.fileAbs || '');
   const okAbs = await window.api.exists(abs);
   list.forEach((c, i) => { c.file = okRel[i] || !okAbs[i] ? rel[i] : abs[i]; delete c.fileAbs; });
+  LightingEngine.ensureLighting(show);
   state.show = show; state.showPath = path; state.dirty = false; state.playhead = 0;
+  lighting.progClear(); lighting.stage.clear(); lighting.stageFx.clear();
+  lighting.rebuild();
   state.selectedId = show.cues[0] ? show.cues[0].id : null;
   state.durations.clear();
   state.collapsed = new Set(show.cues.filter((c) => c.type === 'group').map((c) => c.id));
@@ -136,6 +140,8 @@ function resetHistory() { undoHist.list = [JSON.stringify(state.show)]; undoHist
 function restoreSnapshot(i) {
   undoHist.index = i;
   state.show = JSON.parse(undoHist.list[i]);
+  LightingEngine.ensureLighting(state.show);
+  lighting.rebuild();
   if (state.selectedId && !findCue(state.selectedId)) state.selectedId = state.show.cues[0] ? state.show.cues[0].id : null;
   state.playhead = Math.min(state.playhead, state.show.cues.length);
   if (!state.dirty) { state.dirty = true; window.api.setDirty(true); }
@@ -175,7 +181,9 @@ async function save(saveAs) {
 
 // ---------------- engine host ----------------
 let outputReady = null;
+const lighting = new LightingEngine.Lighting({ getShow: () => state.show });
 const engine = new Engine({
+  lighting,
   getCues: () => state.show.cues,
   resolvePath,
   destination: (id) => { const d = state.show.settings.oscDestinations || []; return d.find((x) => x.id === id) || d[0] || null; },
@@ -240,6 +248,7 @@ function cueDuration(c) {
     return max;
   }
   if (c.type === 'fade') return Number(c.duration) || 0;
+  if (c.type === 'light' && c.light) { const f = c.light.fades || {}; return Math.max(Number(c.light.fade) || 0, ...Object.values(f).map((v) => Number(v) || 0)); }
   return null;
 }
 function targetText(c) {
@@ -250,6 +259,7 @@ function targetText(c) {
     case 'group': { const n = (c.children || []).length; const a = (c.children || []).find((x) => x.type === 'audio'); return `${n} cue${n === 1 ? '' : 's'}${a ? ' · ' + (a.name || baseName(a.file)) : ''}`; }
     case 'fade': return `→ ${c.target || '?'}  to ${Number(c.level) <= -60 ? '-∞' : c.level + ' dB'}${c.stopWhenDone ? ', stop' : ''}`;
     case 'stop': return c.target ? `→ ${c.target}` : 'ALL';
+    case 'light': return LightUI.lightSummary(c.light);
     default: return '';
   }
 }
@@ -338,6 +348,13 @@ function renderPills() {
   const o = state.oscIn;
   po.textContent = o ? (o.ok ? `OSC in: ${o.port}` : `OSC in: ${o.error === 'disabled' ? 'off' : 'ERROR ' + (o.error || '')}`) : 'OSC in: –';
   po.classList.toggle('ok', !!(o && o.ok));
+  const pd = $('#pillDmx');
+  const ds = state.dmx;
+  if (ds) {
+    pd.textContent = !ds.enabled ? 'DMX: off' : ds.blocked ? 'DMX: backup (not sending)' : `DMX: ${ds.outputs} out${ds.errors ? ' · errors' : ''}`;
+    pd.classList.toggle('ok', ds.enabled && !ds.blocked && !ds.errors);
+    pd.classList.toggle('bad', !!(ds.enabled && ds.errors && ds.lastError));
+  }
   const pm = $('#pillMissing');
   pm.textContent = `${state.missing.size} missing file${state.missing.size === 1 ? '' : 's'}`;
   pm.classList.toggle('hidden', state.missing.size === 0);
@@ -379,6 +396,8 @@ function renderActive() {
   $('#clock').textContent = new Date().toTimeString().slice(0, 8);
 }
 setInterval(renderActive, 100);
+setInterval(async () => { state.dmx = await window.api.dmxStatus(); renderPills(); }, 2000);
+$('#pillDmx').onclick = () => openSettings();
 $('#activeList').addEventListener('click', (e) => {
   const id = e.target.dataset.stop;
   if (!id) return;
@@ -644,6 +663,7 @@ function renderInspector() {
   if (c.type === 'audio') inspectAudio(ins, c);
   if (c.type === 'video') inspectVideo(ins, c);
   if (c.type === 'osc') inspectOsc(ins, c);
+  if (c.type === 'light') LightUI.inspectLight(ins, c);
   if (c.type === 'group') inspectGroup(ins, c);
   if (c.type === 'fade') inspectFade(ins, c);
   if (c.type === 'stop') inspectStop(ins, c);
@@ -751,7 +771,7 @@ function inspectGroup(ins, c) {
   ins.appendChild(el('<h4>Timeline group</h4>'));
   ins.appendChild(el('<div class="help">Everything inside starts together when the group fires. Each cue inside fires at its own time from the start of the song (the first audio or video cue). Lighting follows the media clock, so it stays in sync. Use the timeline below to see the waveform and drag cues into place.</div>'));
   const br = el('<div class="btnrow"></div>');
-  for (const t of ['audio', 'video', 'osc', 'fade', 'stop']) {
+  for (const t of ['light', 'audio', 'video', 'osc', 'fade', 'stop']) {
     const b = el(`<button>+ ${TYPE_LABEL[t].toLowerCase()} inside</button>`);
     b.onclick = () => addCue(t, { intoGroup: c });
     br.appendChild(b);
@@ -838,7 +858,9 @@ async function openSettings() {
     </div>
     <div class="field"><label>OSC destinations (name · IP address · port)</label><div id="destList"></div><button id="destAdd">+ Add destination</button>
       <div class="help">Hog 4 PC: turn on OSC input in Setup › Network (or Control Panel › Network), set the port (7001 here), and put the Hog PC’s IP address above.</div></div>
+    <div id="setLighting"></div>
     <div class="modal-actions"><button class="primary" id="setDone">Done</button></div>`, (root) => {
+    LightUI.settingsSection($('#setLighting', root));
     const renderDests = () => {
       const dl = $('#destList', root);
       dl.innerHTML = '';
@@ -979,6 +1001,8 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && (!typing || state.mode === 'show')) { e.preventDefault(); if (!e.repeat) go(); return; }
   if (typing) return;
   if (mod && e.key === '.') { e.preventDefault(); stopAll(); return; }
+  if (!mod && LightUI.handleKey(e)) { e.preventDefault(); return; }
+  if (LightUI.tab !== 'cues') return;
   if (!mod && Timeline.handleKey(e)) { e.preventDefault(); return; }
   if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); moveCue(1); return; }
   if (e.key === 'ArrowUp' && e.altKey) { e.preventDefault(); moveCue(-1); return; }
@@ -1056,8 +1080,11 @@ window.api.onOscIn(({ address, args, from }) => {
   state.oscIn = info.oscIn;
   await engine.setSink(state.settings.audioDeviceId);
   state.show = defaultShow();
+  LightingEngine.ensureLighting(state.show);
   resetHistory();
   Timeline.init();
+  LightUI.init();
+  lighting.rebuild();
   renderAll();
   const pending = await window.api.pendingShow();
   const p = pending || state.settings.lastShowPath;

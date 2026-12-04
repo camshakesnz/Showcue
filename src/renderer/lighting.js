@@ -1,0 +1,489 @@
+'use strict';
+/* ShowCue lighting engine.
+   Layers, lowest to highest: fixture defaults → tracked cue state (with fades) → cue FX → programmer → programmer FX
+   → grand master / blackout. Builds DMX frames at 40 Hz and hands them to the main process for Art-Net/sACN. */
+(function () {
+  const F = window.Fixtures;
+  const KIND_FEATURE = { intensity: 'intensity', colour: 'colour', position: 'position', beam: 'beam' };
+  const FEATURE_ATTRS = F.FEATURES;
+  const nid = (p) => p + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
+  const now = () => performance.now();
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+
+  function defaultFx() {
+    const fx = (name, kind, o) => ({ id: nid('fx'), name, kind, rate: 60, size: 1, spread: 0, dir: 1, duty: 0.5, wings: 1, wave: 'sine', path: 'circle', colours: [], colourMode: 'step', attr: 'zoom', ...o });
+    return [
+      fx('Pulse', 'intensity', { wave: 'sine', rate: 60, size: 0.8 }),
+      fx('Wave', 'intensity', { wave: 'sine', rate: 30, spread: 360 }),
+      fx('Chase', 'intensity', { wave: 'chase', rate: 120, spread: 360 }),
+      fx('Sparkle', 'intensity', { wave: 'random', rate: 300, spread: 360 }),
+      fx('Flash on the beat', 'intensity', { wave: 'pulse', rate: 120 }),
+      fx('Circle', 'position', { path: 'circle', rate: 20, size: 0.15 }),
+      fx('Figure 8', 'position', { path: 'eight', rate: 15, size: 0.2 }),
+      fx('Pan sweep', 'position', { path: 'pan', rate: 15, size: 0.25 }),
+      fx('Tilt sweep', 'position', { path: 'tilt', rate: 12, size: 0.2 }),
+      fx('Ballyhoo', 'position', { path: 'eight', rate: 25, size: 0.3, spread: 180 }),
+      fx('Fan sweep', 'position', { path: 'pan', rate: 12, size: 0.3, spread: 180, wings: 2 }),
+      fx('Rainbow', 'colour', { colours: ['#ff0000', '#ffaa00', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff'], colourMode: 'fade', rate: 10, spread: 360 }),
+      fx('Two-colour chase', 'colour', { colours: ['#ff0000', '#0000ff'], colourMode: 'step', rate: 60, spread: 360 }),
+      fx('Zoom breathe', 'beam', { attr: 'zoom', wave: 'sine', rate: 15, size: 0.6 })
+    ];
+  }
+  function ensureLighting(show) {
+    const l = show.lighting = show.lighting || {};
+    l.fixtures = l.fixtures || [];
+    l.groups = l.groups || [];
+    l.palettes = l.palettes || [];
+    l.fx = l.fx || defaultFx();
+    l.profiles = l.profiles || {};
+    l.outputs = l.outputs || [{ id: nid('o'), universe: 1, protocol: 'artnet', dest: 'broadcast', ip: '', artnet: 0, sacnUniverse: 1, priority: 100, enabled: true }];
+    l.plot = l.plot || { w: 1000, h: 600 };
+    return l;
+  }
+  function emptyLight() { return { groups: {}, fixtures: {}, fx: [], block: false, clearFx: false, fade: 2, fades: { intensity: '', colour: '', position: '', beam: '' } }; }
+
+  // ---------- waveform maths ----------
+  function hash(a, b) { let h = (a * 374761393 + b * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967295; }
+  function wave(shape, p, duty, n, cycle, i) {
+    switch (shape) {
+      case 'square': return p < duty ? 1 : 0;
+      case 'saw': return p;
+      case 'ramp': return 1 - p;
+      case 'triangle': return 1 - Math.abs(2 * p - 1);
+      case 'pulse': return Math.exp(-7 * p);
+      case 'chase': return p < 1 / Math.max(1, n) ? 1 : 0;
+      case 'random': return hash(cycle, i) > 0.5 ? 1 : 0;
+      default: return 0.5 - 0.5 * Math.cos(2 * Math.PI * p);
+    }
+  }
+
+  class Lighting {
+    constructor(host) {
+      this.host = host; // { getShow, log, changed }
+      this.info = new Map();
+      this.order = [];
+      this.stage = new Map();   // fid -> Map(attr -> {from,to,t0,dur})
+      this.stageFx = new Map(); // `${fid}|${kind}` -> fx instance
+      this.prog = new Map();    // fid -> spec {attr: number|{p}, '@kind': {p}}
+      this.progFx = new Map();
+      this.progHex = new Map(); // fid -> last picked colour (for palette swatches)
+      this.selection = [];
+      this.gm = 1; this.blackout = false; this.blind = false;
+      this.out = new Map();     // universe -> Uint8Array
+      this.sent = new Map();
+      this.last = new Map();    // fid -> computed values (for the stage plot)
+      this.lastSendAll = 0;
+      this.listeners = new Set();
+      setInterval(() => this.frame(), 25);
+    }
+    get L() { return ensureLighting(this.host.getShow()); }
+    onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+    emit(what) { for (const fn of this.listeners) { try { fn(what); } catch (e) { console.error(e); } } }
+
+    // ---------- patch ----------
+    rebuild() {
+      const L = this.L;
+      this.info.clear();
+      for (const fix of L.fixtures) this.info.set(fix.id, F.compile(fix, L.profiles[fix.profile] || F.GENERIC.find((g) => g.key === fix.profile)));
+      this.order = L.fixtures.map((f) => f.id);
+      for (const fid of [...this.stage.keys()]) if (!this.info.has(fid)) this.stage.delete(fid);
+      for (const fid of [...this.prog.keys()]) if (!this.info.has(fid)) this.prog.delete(fid);
+      this.selection = this.selection.filter((f) => this.info.has(f));
+      // universes no longer used go dark
+      const used = new Set(this.universes());
+      for (const u of this.out.keys()) if (!used.has(u)) { window.api.dmxFrame(u, new Uint8Array(512)); this.out.delete(u); }
+      this.pushOutputs();
+      this.emit('patch');
+    }
+    pushOutputs() { const L = this.L; window.api.dmxOutputs(L.outputs, null); this.sent.clear(); }
+    fixture(fid) { return this.L.fixtures.find((f) => f.id === fid); }
+    group(gid) { return this.L.groups.find((g) => g.id === gid); }
+    palette(pid) { return this.L.palettes.find((p) => p.id === pid); }
+    fxDef(ref) {
+      if (!ref) return null;
+      const t = ref.fx ? this.L.fx.find((x) => x.id === ref.fx) : null;
+      return { ...(ref.def || {}), ...(t || {}), ...(ref.over || {}) };
+    }
+    conflicts() {
+      const used = new Map(), bad = new Set();
+      for (const [fid, inf] of this.info) {
+        for (const ch of inf.chans) {
+          const k = inf.uni + ':' + ch.abs;
+          if (ch.abs > 511) bad.add(fid);
+          if (used.has(k) && used.get(k) !== fid) { bad.add(fid); bad.add(used.get(k)); } else used.set(k, fid);
+        }
+      }
+      return bad;
+    }
+    nextFreeAddress(universe, footprint, after = 0) {
+      const taken = new Uint8Array(513);
+      for (const inf of this.info.values()) if (inf.uni === universe) for (const ch of inf.chans) if (ch.abs < 512) taken[ch.abs + 1] = 1;
+      for (let a = Math.max(1, after); a + footprint - 1 <= 512; a++) {
+        let ok = true;
+        for (let k = 0; k < footprint; k++) if (taken[a + k]) { ok = false; a += k; break; }
+        if (ok) return a;
+      }
+      return null;
+    }
+
+    // ---------- value resolution ----------
+    paletteValuesFor(pal, fid) {
+      const inf = this.info.get(fid); if (!pal || !inf) return {};
+      let v = null;
+      if (pal.byFixture && pal.byFixture[fid]) v = pal.byFixture[fid];
+      else if (pal.byType && pal.byType[this.typeKey(inf)]) v = pal.byType[this.typeKey(inf)];
+      else if (pal.kind === 'colour' && pal.hex) v = F.colourToAttrs(inf, F.hexToRgb(pal.hex) || { r: 1, g: 1, b: 1 });
+      else if (pal.generic) v = pal.generic;
+      if (!v) return {};
+      const out = {};
+      for (const [a, x] of Object.entries(v)) if (F.hasAttr(inf, a) && typeof x === 'number') out[a] = x;
+      return out;
+    }
+    typeKey(inf) { return (inf.fix.profile || '') + '|' + (inf.mode ? inf.mode.name : ''); }
+    resolveSpec(fid, spec) {
+      const out = {};
+      if (!spec) return out;
+      for (const [k, v] of Object.entries(spec)) if (k[0] === '@' && v && v.p) Object.assign(out, this.paletteValuesFor(this.palette(v.p), fid));
+      for (const [k, v] of Object.entries(spec)) {
+        if (k[0] === '@') continue;
+        if (typeof v === 'number') out[k] = v;
+        else if (v && v.p) { const pv = this.paletteValuesFor(this.palette(v.p), fid); if (pv[k] !== undefined) out[k] = pv[k]; }
+      }
+      return out;
+    }
+    expandLight(light) {
+      const per = new Map();
+      const add = (fid, spec) => { if (!this.info.has(fid)) return; per.set(fid, { ...(per.get(fid) || {}), ...clone(spec) }); };
+      for (const g of this.L.groups) if (light.groups && light.groups[g.id]) for (const fid of g.fixtures) add(fid, light.groups[g.id]);
+      for (const [fid, spec] of Object.entries(light.fixtures || {})) add(fid, spec);
+      return per;
+    }
+
+    // ---------- playback ----------
+    current(fid, attr) {
+      const st = this.stage.get(fid), e = st && st.get(attr);
+      const inf = this.info.get(fid);
+      if (!e) return inf && inf.def[attr] !== undefined ? inf.def[attr] : 0;
+      if (!e.dur) return e.to;
+      const k = Math.min(1, (now() - e.t0) / (e.dur * 1000));
+      return e.from + (e.to - e.from) * k;
+    }
+    setStage(fid, attr, to, dur) {
+      let st = this.stage.get(fid);
+      if (!st) { st = new Map(); this.stage.set(fid, st); }
+      const snap = F.SNAP.has(attr);
+      st.set(attr, { from: this.current(fid, attr), to: F.clamp01(to), t0: now(), dur: snap ? 0 : Math.max(0, dur || 0) });
+    }
+    fireCue(light, opts = {}) {
+      if (!light) return 0;
+      const base = Number(light.fade) || 0;
+      const ft = (feat) => { if (opts.snap) return 0; const v = light.fades && light.fades[feat]; return v === '' || v === undefined || v === null || !Number.isFinite(Number(v)) ? base : Number(v); };
+      const per = this.expandLight(light);
+      let maxT = 0;
+      const touched = new Map();
+      for (const [fid, spec] of per) {
+        const vals = this.resolveSpec(fid, spec);
+        touched.set(fid, vals);
+        for (const [a, v] of Object.entries(vals)) { const d = ft(F.ATTR_FEATURE[a] || 'control'); maxT = Math.max(maxT, d); this.setStage(fid, a, v, d); }
+      }
+      if (light.block) {
+        for (const [fid, inf] of this.info) {
+          const t = touched.get(fid) || {};
+          for (const a of F.attrsOf(inf)) if (t[a] === undefined) { const d = ft(F.ATTR_FEATURE[a] || 'control'); this.setStage(fid, a, inf.def[a] || 0, d); }
+        }
+      }
+      if (light.block || light.clearFx) this.stageFx.clear();
+      for (const ref of light.fx || []) {
+        const def = this.fxDef(ref); if (!def) continue;
+        const fids = this.fxTargets(ref.targets);
+        fids.forEach((fid, i) => {
+          const key = fid + '|' + def.kind;
+          if (ref.stop) this.stageFx.delete(key);
+          else this.stageFx.set(key, { ref: clone(ref), def, i, n: fids.length, t0: now() });
+        });
+      }
+      this.emit('stage');
+      return maxT;
+    }
+    fxTargets(targets) {
+      const out = [];
+      const add = (f) => { if (this.info.has(f) && !out.includes(f)) out.push(f); };
+      for (const gid of (targets && targets.groups) || []) { const g = this.group(gid); if (g) g.fixtures.forEach(add); }
+      for (const fid of (targets && targets.fixtures) || []) add(fid);
+      return out;
+    }
+    refresh() { // palettes or patch edited: re-resolve nothing (cues hold refs), just redraw
+      this.emit('stage');
+    }
+    releaseAll(fade = 0) {
+      for (const [fid, inf] of this.info) for (const a of F.attrsOf(inf)) this.setStage(fid, a, inf.def[a] || 0, F.ATTR_FEATURE[a] === 'intensity' ? fade : 0);
+      this.stageFx.clear();
+      this.emit('stage');
+    }
+
+    // ---------- programmer ----------
+    select(fids, mode = 'set') {
+      if (mode === 'add') { for (const f of fids) if (!this.selection.includes(f)) this.selection.push(f); }
+      else if (mode === 'toggle') { for (const f of fids) { const i = this.selection.indexOf(f); if (i >= 0) this.selection.splice(i, 1); else this.selection.push(f); } }
+      else this.selection = fids.filter((f) => this.info.has(f));
+      this.emit('selection');
+    }
+    progSet(values, fids = this.selection) {
+      for (const fid of fids) {
+        const inf = this.info.get(fid); if (!inf) continue;
+        const spec = this.prog.get(fid) || {};
+        for (const [a, v] of Object.entries(values)) if (F.hasAttr(inf, a)) spec[a] = v;
+        this.prog.set(fid, spec);
+      }
+      this.emit('programmer');
+    }
+    // per-fixture values (e.g. fan, colour conversion)
+    progSetEach(fn, fids = this.selection) {
+      fids.forEach((fid, i) => {
+        const inf = this.info.get(fid); if (!inf) return;
+        const vals = fn(inf, i, fids.length); if (!vals) return;
+        const spec = this.prog.get(fid) || {};
+        for (const [a, v] of Object.entries(vals)) if (F.hasAttr(inf, a)) spec[a] = v;
+        this.prog.set(fid, spec);
+      });
+      this.emit('programmer');
+    }
+    progColour(hex, fids = this.selection) {
+      const rgb = F.hexToRgb(hex);
+      for (const fid of fids) { this.progHex.set(fid, hex); const spec = this.prog.get(fid) || {}; delete spec['@colour']; this.prog.set(fid, spec); }
+      this.progSetEach((inf) => F.colourToAttrs(inf, rgb), fids);
+    }
+    progPalette(pal, fids = this.selection) {
+      const feat = KIND_FEATURE[pal.kind];
+      for (const fid of fids) {
+        const inf = this.info.get(fid); if (!inf) continue;
+        const spec = this.prog.get(fid) || {};
+        if (feat) for (const a of FEATURE_ATTRS[feat]) delete spec[a];
+        spec['@' + pal.kind] = { p: pal.id };
+        if (pal.kind === 'colour' && pal.hex) this.progHex.set(fid, pal.hex);
+        this.prog.set(fid, spec);
+      }
+      this.emit('programmer');
+    }
+    progRelease(fids, feature) {
+      for (const fid of fids || [...this.prog.keys()]) {
+        if (!feature) { this.prog.delete(fid); continue; }
+        const spec = this.prog.get(fid); if (!spec) continue;
+        for (const a of FEATURE_ATTRS[feature] || []) delete spec[a];
+        delete spec['@' + feature];
+        if (!Object.keys(spec).length) this.prog.delete(fid);
+      }
+      if (!fids && !feature) this.progFx.clear();
+      this.emit('programmer');
+    }
+    progClear() { this.prog.clear(); this.progFx.clear(); this.progHex.clear(); this.emit('programmer'); }
+    progValue(fid, attr) { // what the programmer holds (resolved), or undefined
+      const spec = this.prog.get(fid); if (!spec) return undefined;
+      return this.resolveSpec(fid, spec)[attr];
+    }
+    outputValue(fid, attr) { const v = this.last.get(fid); return v ? v[attr] : undefined; }
+    progFxApply(fxId, over, fids = this.selection) {
+      const t = this.L.fx.find((x) => x.id === fxId); if (!t) return;
+      const ref = { fx: fxId, def: clone(t), over: clone(over || {}), targets: { fixtures: [...fids] } };
+      const def = this.fxDef(ref);
+      fids.forEach((fid, i) => this.progFx.set(fid + '|' + def.kind, { ref, def, i, n: fids.length, t0: now() }));
+      if (def.kind === 'intensity') this.progSetEach((inf) => (this.outputValue(inf.fix.id, 'dimmer') || 0) < 0.05 && this.progValue(inf.fix.id, 'dimmer') === undefined ? { dimmer: 1 } : null, fids);
+      this.emit('programmer');
+    }
+    progFxStop(kind, fids = this.selection) {
+      for (const fid of fids) { if (kind) this.progFx.delete(fid + '|' + kind); else for (const k of Object.keys(F.FEATURES)) this.progFx.delete(fid + '|' + k); }
+      this.emit('programmer');
+    }
+    locate(fids = this.selection) {
+      this.progSetEach((inf) => {
+        const v = { dimmer: 1, pan: 0.5, tilt: 0.5 };
+        Object.assign(v, F.colourToAttrs(inf, { r: 1, g: 1, b: 1 }));
+        for (const a of ['gobo', 'gobo2', 'prism', 'frost', 'goborot', 'prismrot', 'effect']) if (inf.params[a]) { const open = (inf.caps[a] || []).find((c) => c.kind === 'open' || /^open|no function|off$/i.test(c.label)); v[a] = open ? F.slotValue(open) : 0; }
+        if (inf.params.shutter) { const open = (inf.caps.shutter || []).find((c) => c.kind === 'open'); v.shutter = open ? F.slotValue(open) : inf.def.shutter; }
+        if (inf.params.iris) v.iris = inf.def.iris || 0;
+        return v;
+      }, fids);
+    }
+
+    // Programmer → cue data, stored by group wherever a whole group has identical values.
+    progToLight(onlySelected) {
+      const fids = (onlySelected ? this.selection : [...this.prog.keys()]).filter((f) => this.prog.has(f));
+      const remaining = new Map(fids.map((f) => [f, clone(this.prog.get(f))]));
+      const light = { groups: {}, fixtures: {}, fx: [] };
+      const groups = [...this.L.groups].filter((g) => g.fixtures.length).sort((a, b) => b.fixtures.length - a.fixtures.length);
+      for (const g of groups) {
+        if (!g.fixtures.every((f) => remaining.has(f))) continue;
+        const first = JSON.stringify(remaining.get(g.fixtures[0]));
+        if (g.fixtures.every((f) => JSON.stringify(remaining.get(f)) === first)) {
+          light.groups[g.id] = JSON.parse(first);
+          g.fixtures.forEach((f) => remaining.delete(f));
+        }
+      }
+      for (const [f, spec] of remaining) if (Object.keys(spec).length) light.fixtures[f] = spec;
+      // FX: one entry per running programmer FX reference
+      const seen = new Map();
+      for (const inst of this.progFx.values()) {
+        if (onlySelected && !inst.ref.targets.fixtures.some((f) => this.selection.includes(f))) continue;
+        const k = JSON.stringify([inst.ref.fx, inst.ref.over, inst.ref.targets]);
+        if (!seen.has(k)) seen.set(k, inst.ref);
+      }
+      for (const ref of seen.values()) {
+        const fx = clone(ref);
+        const g = this.L.groups.find((gr) => gr.fixtures.length === fx.targets.fixtures.length && gr.fixtures.every((f, i) => f === fx.targets.fixtures[i]));
+        if (g) fx.targets = { groups: [g.id] };
+        light.fx.push(fx);
+      }
+      return light;
+    }
+    mergeLight(dst, src) {
+      for (const k of ['groups', 'fixtures']) {
+        dst[k] = dst[k] || {};
+        for (const [id, spec] of Object.entries(src[k] || {})) {
+          const cur = dst[k][id] || {};
+          // a palette reference for a feature replaces explicit values of that feature and vice versa
+          for (const key of Object.keys(spec)) {
+            if (key[0] === '@' && KIND_FEATURE[key.slice(1)]) for (const a of FEATURE_ATTRS[KIND_FEATURE[key.slice(1)]]) delete cur[a];
+            else if (key[0] !== '@') delete cur['@' + (F.ATTR_FEATURE[key] || '')];
+          }
+          dst[k][id] = { ...cur, ...spec };
+        }
+      }
+      dst.fx = [...(dst.fx || []).filter((a) => !(src.fx || []).some((b) => JSON.stringify(a.targets) === JSON.stringify(b.targets) && this.fxDef(a).kind === this.fxDef(b).kind)), ...(src.fx || [])];
+      return dst;
+    }
+    loadLightToProgrammer(light) {
+      this.progClear();
+      const per = this.expandLight(light);
+      for (const [fid, spec] of per) this.prog.set(fid, spec);
+      for (const ref of light.fx || []) {
+        const def = this.fxDef(ref); const fids = this.fxTargets(ref.targets);
+        const r2 = { ...clone(ref), targets: { fixtures: fids } };
+        fids.forEach((fid, i) => this.progFx.set(fid + '|' + def.kind, { ref: r2, def, i, n: fids.length, t0: now() }));
+      }
+      this.select([...per.keys()]);
+      this.emit('programmer');
+    }
+
+    // ---------- palettes ----------
+    recordPalette(kind, name, existing) {
+      const fids = (this.selection.length ? this.selection : [...this.prog.keys()]).filter((f) => this.prog.has(f));
+      if (!fids.length) return null;
+      const feat = KIND_FEATURE[kind];
+      const attrs = feat ? FEATURE_ATTRS[feat] : F.ALL_ATTRS;
+      const pal = existing || { id: nid('p'), kind, name: name || 'Palette', byFixture: {}, byType: {}, number: this.L.palettes.filter((p) => p.kind === kind).length + 1 };
+      pal.byFixture = pal.byFixture || {}; pal.byType = pal.byType || {};
+      for (const fid of fids) {
+        const vals = this.resolveSpec(fid, this.prog.get(fid));
+        const keep = {};
+        for (const a of attrs) if (vals[a] !== undefined) keep[a] = vals[a];
+        if (!Object.keys(keep).length) continue;
+        pal.byFixture[fid] = { ...(pal.byFixture[fid] || {}), ...keep };
+        const tk = this.typeKey(this.info.get(fid));
+        pal.byType[tk] = { ...(pal.byType[tk] || {}), ...keep };
+      }
+      if (kind === 'colour') {
+        const hex = this.progHex.get(fids[0]);
+        if (hex) pal.hex = hex;
+        else { const inf = this.info.get(fids[0]); pal.hex = F.rgbToHex(F.previewColour(inf, { ...inf.def, ...this.resolveSpec(fids[0], this.prog.get(fids[0])) })); }
+      }
+      if (kind === 'intensity') {
+        const v = this.resolveSpec(fids[0], this.prog.get(fids[0])).dimmer;
+        if (v !== undefined) pal.generic = { dimmer: v };
+      }
+      if (!existing) this.L.palettes.push(pal);
+      this.emit('palettes');
+      return pal;
+    }
+    paletteSwatch(pal) {
+      if (pal.kind === 'colour') return pal.hex || '#888888';
+      if (pal.kind === 'intensity') { const v = pal.generic ? pal.generic.dimmer : 1; const g = Math.round(40 + 215 * (v || 0)); return `rgb(${g},${g},${g})`; }
+      return null;
+    }
+
+    // ---------- frame ----------
+    applyFx(inst, vals, inf, t) {
+      const d = inst.def; if (!d) return;
+      const n = inst.n || 1;
+      let i = inst.i;
+      const wings = Math.max(1, d.wings | 0);
+      if (wings > 1) { const per = Math.ceil(n / wings); const w = Math.floor(i / per); i = i % per; if (w % 2) i = per - 1 - i; }
+      const nEff = wings > 1 ? Math.ceil(n / wings) : n;
+      const idx = (d.dir || 1) < 0 ? nEff - 1 - i : i;
+      const cyc = t * (Number(d.rate) || 60) / 60 + (Number(d.offset) || 0);
+      const p0 = cyc - (idx / nEff) * ((Number(d.spread) || 0) / 360);
+      const p = ((p0 % 1) + 1) % 1;
+      const size = Number(d.size); const sz = Number.isFinite(size) ? size : 1;
+      if (d.kind === 'intensity') {
+        const w = wave(d.wave, p, Number(d.duty) || 0.5, nEff, Math.floor(p0), idx);
+        const b = vals.dimmer || 0;
+        vals.dimmer = b * (1 - sz) + b * sz * w;
+      } else if (d.kind === 'position') {
+        const a = sz * 0.5, s = Math.sin(2 * Math.PI * p), c = Math.cos(2 * Math.PI * p);
+        let dp = 0, dt = 0;
+        if (d.path === 'circle') { dp = a * s; dt = a * c; }
+        else if (d.path === 'eight') { dp = a * s; dt = a * 0.5 * Math.sin(4 * Math.PI * p); }
+        else if (d.path === 'tilt') dt = a * s;
+        else dp = a * s;
+        if (inf.params.pan) vals.pan = F.clamp01((vals.pan ?? 0.5) + dp);
+        if (inf.params.tilt) vals.tilt = F.clamp01((vals.tilt ?? 0.5) + dt);
+      } else if (d.kind === 'colour') {
+        const cols = (d.colours || []).map(F.hexToRgb).filter(Boolean);
+        if (!cols.length) return;
+        let rgb;
+        const x = p * cols.length, k = Math.floor(x) % cols.length;
+        if (d.colourMode === 'fade') { const a = cols[k], b = cols[(k + 1) % cols.length], f = x - Math.floor(x); rgb = { r: a.r + (b.r - a.r) * f, g: a.g + (b.g - a.g) * f, b: a.b + (b.b - a.b) * f }; }
+        else rgb = cols[k];
+        Object.assign(vals, F.colourToAttrs(inf, rgb));
+      } else if (d.kind === 'beam') {
+        const attr = d.attr || 'zoom';
+        if (!inf.params[attr]) return;
+        const w = wave(d.wave, p, Number(d.duty) || 0.5, nEff, Math.floor(p0), idx);
+        vals[attr] = F.clamp01((vals[attr] ?? 0.5) + (w - 0.5) * sz);
+      }
+    }
+    frame() {
+      if (!this.info.size) return;
+      const t = now();
+      const bufs = new Map();
+      const buf = (u) => { let b = bufs.get(u); if (!b) { b = new Uint8Array(512); bufs.set(u, b); } return b; };
+      for (const [fid, inf] of this.info) {
+        if (!inf.mode) continue;
+        const vals = {};
+        for (const a of F.attrsOf(inf)) vals[a] = this.current(fid, a);
+        for (const kind of ['intensity', 'position', 'colour', 'beam']) { const fx = this.stageFx.get(fid + '|' + kind); if (fx) this.applyFx(fx, vals, inf, (t - fx.t0) / 1000); }
+        if (!this.blind) {
+          const spec = this.prog.get(fid);
+          if (spec) Object.assign(vals, this.resolveSpec(fid, spec));
+          for (const kind of ['intensity', 'position', 'colour', 'beam']) { const fx = this.progFx.get(fid + '|' + kind); if (fx) this.applyFx(fx, vals, inf, (t - fx.t0) / 1000); }
+        }
+        const dim = F.clamp01(vals.dimmer || 0) * this.gm * (this.blackout ? 0 : 1);
+        const out = { ...vals };
+        if (inf.fix.invertPan && out.pan !== undefined) out.pan = 1 - out.pan;
+        if (inf.fix.invertTilt && out.tilt !== undefined) out.tilt = 1 - out.tilt;
+        this.last.set(fid, { ...vals, _dim: dim });
+        const b = buf(inf.uni);
+        for (const [a, list] of Object.entries(inf.params)) {
+          let v = a === 'dimmer' ? dim : F.clamp01(out[a] ?? inf.def[a] ?? 0);
+          if (inf.virtualDimmer && F.ATTR_FEATURE[a] === 'colour' && !['colorwheel', 'colorwheel2', 'colormacro', 'hue', 'sat', 'cto', 'ctb'].includes(a)) v *= dim;
+          for (const ch of list) {
+            if (ch.c > 511) continue;
+            if (ch.f >= 0 && ch.f <= 511) { const v16 = Math.round(v * 65535); b[ch.c] = v16 >> 8; b[ch.f] = v16 & 255; }
+            else b[ch.c] = Math.round(v * 255);
+          }
+        }
+      }
+      const resend = t - this.lastSendAll > 1000;
+      if (resend) this.lastSendAll = t;
+      for (const [u, b] of bufs) {
+        const prev = this.sent.get(u);
+        let changed = !prev || resend;
+        if (!changed) for (let k = 0; k < 512; k++) if (prev[k] !== b[k]) { changed = true; break; }
+        if (changed) { this.sent.set(u, b); window.api.dmxFrame(u, b); }
+        this.out.set(u, b);
+      }
+    }
+    universes() { return [...new Set([...this.info.values()].map((i) => i.uni))].sort((a, b) => a - b); }
+  }
+
+  window.LightingEngine = { Lighting, ensureLighting, emptyLight, defaultFx, nid, KIND_FEATURE };
+})();

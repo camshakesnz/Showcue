@@ -26,6 +26,14 @@ contextBridge.exposeInMainWorld('api', {
 
   oscSend: (msg) => ipcRenderer.invoke('osc:send', msg),
 
+  dmxFrame: (universe, data) => ipcRenderer.send('dmx:frame', { universe, data }),
+  dmxOutputs: (outputs, sourceName) => ipcRenderer.invoke('dmx:outputs', { outputs, sourceName }),
+  dmxStatus: () => ipcRenderer.invoke('dmx:status'),
+  dmxInterfaces: () => ipcRenderer.invoke('dmx:interfaces'),
+  fixtureIndex: () => ipcRenderer.invoke('fixtures:index'),
+  fixtureRead: (rel) => ipcRenderer.invoke('fixtures:read', rel),
+  fixtureImport: () => ipcRenderer.invoke('fixtures:import'),
+
   listDisplays: () => ipcRenderer.invoke('displays:list'),
   openOutput: (id) => ipcRenderer.invoke('output:open', id),
   closeOutput: () => ipcRenderer.invoke('output:close'),

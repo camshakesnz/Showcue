@@ -1,0 +1,1025 @@
+'use strict';
+/* ShowCue lighting screens: Programmer (stage plot + feature panels + FX), Palettes, Patch,
+   fixture library / import / custom profile dialogs, and the lighting part of Settings.
+   Uses app.js globals at call time: state, lighting, engine, markDirty, log, openModal, closeModal, el, esc, ... */
+(function () {
+  const F = window.Fixtures;
+  const { nid, emptyLight } = window.LightingEngine;
+  const $ = (s, r = document) => r.querySelector(s);
+  const pct = (v) => Math.round((v || 0) * 100);
+  const L = () => lighting.L;
+  const KIND_LABEL = { intensity: 'Intensity', colour: 'Colour', position: 'Position', beam: 'Beam', all: 'Presets' };
+  const SWATCHES = [
+    ['Red', '#ff0000'], ['Orange', '#ff6a00'], ['Amber', '#ffaa00'], ['Gold', '#ffc83c'], ['Yellow', '#ffff00'], ['Lime', '#aaff00'], ['Green', '#00ff00'],
+    ['Sage Green', '#9dc183'], ['Turquoise', '#00e5c8'], ['Cyan', '#00ffff'], ['Light Blue', '#7ec8ff'], ['Blue', '#0050ff'], ['Electric Blue', '#2a7bff'],
+    ['Deep Blue', '#0000ff'], ['Show Blue', '#1a2fd0'], ['Lavender', '#b48cff'], ['Purple', '#8a00ff'], ['Magenta', '#ff00ff'], ['Hot Pink', '#ff1493'],
+    ['Pink', '#ff5fa8'], ['Soft Pink', '#ffb3d1'], ['Peach', '#ffb38a'], ['Warm White', '#ffd9a0'], ['White', '#ffffff'], ['Cool White', '#dfefff']
+  ];
+  const ui = { tab: 'cues', feat: 'intensity', arrange: false, palEdit: null, patchSel: [], libIndex: null, plotDrag: null, lastGroup: null, stepIdx: -1, fxOver: {} };
+  let plotCanvas, plotCtx;
+
+  // ---------- helpers ----------
+  function changed(what) { markDirty(); if (what === 'patch') lighting.rebuild(); }
+  function fidLabel(fid) { const f = lighting.fixture(fid); return f ? String(f.fid ?? '') : '?'; }
+  function fixtureName(f) { return f.name || `${f.fid}`; }
+  function selectionText() {
+    const s = lighting.selection;
+    if (!s.length) return 'No fixtures selected';
+    const nums = s.map((f) => Number(fidLabel(f))).filter(Number.isFinite);
+    return `${s.length} selected` + (nums.length ? ` · ${compactRanges(nums)}` : '');
+  }
+  function compactRanges(nums) {
+    const out = []; let a = null, b = null;
+    for (const n of nums) { if (a === null) { a = b = n; } else if (n === b + 1) b = n; else { out.push(a === b ? a : `${a}–${b}`); a = b = n; } }
+    if (a !== null) out.push(a === b ? a : `${a}–${b}`);
+    return out.join(', ');
+  }
+  function selInfos() { return lighting.selection.map((f) => lighting.info.get(f)).filter(Boolean); }
+  function firstValue(attr) { // programmer value, else output, for the first selected fixture with the attribute
+    for (const fid of lighting.selection) { const inf = lighting.info.get(fid); if (!inf || !F.hasAttr(inf, attr)) continue; const p = lighting.progValue(fid, attr); return p !== undefined ? p : lighting.outputValue(fid, attr) ?? inf.def[attr] ?? 0; }
+    return null;
+  }
+  function inProg(attr) { return lighting.selection.some((fid) => { const s = lighting.prog.get(fid); return s && (s[attr] !== undefined || s['@' + (F.ATTR_FEATURE[attr] || '')]); }); }
+  function slider(label, value, oninput, opts = {}) {
+    const w = el(`<div class="lslider ${opts.active ? 'active' : ''}"><div class="ls-top"><span class="ls-label">${esc(label)}</span><span class="ls-val"></span></div><input type="range" min="0" max="${opts.max ?? 1000}" step="1"></div>`);
+    const r = w.querySelector('input'), v = w.querySelector('.ls-val');
+    const show = (x) => { v.textContent = opts.fmt ? opts.fmt(x) : pct(x) + '%'; };
+    r.value = String(Math.round((value ?? 0) * (opts.max ?? 1000))); show(value ?? 0);
+    r.oninput = () => { const x = Number(r.value) / (opts.max ?? 1000); show(x); w.classList.add('active'); oninput(x); };
+    if (opts.onstart) r.onpointerdown = opts.onstart;
+    return w;
+  }
+  function btn(label, onclick, cls = '') { const b = el(`<button class="${cls}">${esc(label)}</button>`); b.onclick = onclick; return b; }
+
+  // ---------- tabs ----------
+  function setTab(tab) {
+    ui.tab = tab;
+    for (const b of document.querySelectorAll('#tabs [data-tab]')) b.classList.toggle('on', b.dataset.tab === tab);
+    for (const p of document.querySelectorAll('.tabpane')) p.classList.toggle('hidden', p.id !== 'tab-' + tab);
+    if (tab === 'programmer') { renderProgrammer(); requestPlot(); }
+    if (tab === 'palettes') renderPalettes();
+    if (tab === 'patch') renderPatch();
+    if (tab === 'cues' && window.Timeline) Timeline.requestDraw();
+  }
+
+  // ---------- stage plot ----------
+  function ensurePositions() {
+    const fx = L().fixtures; let changedPos = false;
+    const unplaced = fx.filter((f) => !(Number.isFinite(f.x) && Number.isFinite(f.y)));
+    if (!unplaced.length) return;
+    // lay out new fixtures in rows by group/type
+    const rows = new Map();
+    for (const f of unplaced) { const k = f.profile + '|' + f.mode; if (!rows.has(k)) rows.set(k, []); rows.get(k).push(f); }
+    let row = 0;
+    const usedRows = new Set(fx.filter((f) => Number.isFinite(f.y)).map((f) => Math.round(f.y * 20)));
+    for (const list of rows.values()) {
+      while (usedRows.has(Math.round((0.12 + row * 0.13) * 20))) row++;
+      const y = Math.min(0.95, 0.12 + row * 0.13);
+      list.forEach((f, i) => { f.x = list.length === 1 ? 0.5 : 0.08 + (0.84 * i) / (list.length - 1); f.y = y; });
+      row++; changedPos = true;
+    }
+    if (changedPos) markDirty();
+  }
+  let plotRaf = 0;
+  function requestPlot() { if (!plotRaf) plotRaf = requestAnimationFrame(drawPlot); }
+  setInterval(() => { if (ui.tab === 'programmer') requestPlot(); }, 66);
+  function plotGeom() {
+    const W = plotCanvas.clientWidth, H = plotCanvas.clientHeight;
+    const n = Math.max(1, L().fixtures.length);
+    const r = Math.max(9, Math.min(22, Math.sqrt((W * H) / n) / 4));
+    return { W, H, r, pad: r + 6 };
+  }
+  const plotXY = (f, g) => [g.pad + f.x * (g.W - 2 * g.pad), g.pad + f.y * (g.H - 2 * g.pad)];
+  function drawPlot() {
+    plotRaf = 0;
+    if (!plotCanvas || ui.tab !== 'programmer') return;
+    const dpr = window.devicePixelRatio || 1;
+    const W = plotCanvas.clientWidth, H = plotCanvas.clientHeight;
+    if (plotCanvas.width !== Math.round(W * dpr) || plotCanvas.height !== Math.round(H * dpr)) { plotCanvas.width = Math.round(W * dpr); plotCanvas.height = Math.round(H * dpr); }
+    const c = plotCtx; c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = '#0b0d10'; c.fillRect(0, 0, W, H);
+    ensurePositions();
+    const g = plotGeom();
+    c.strokeStyle = '#1f242c'; c.setLineDash([4, 4]); c.strokeRect(g.pad - 4, g.pad - 4, W - 2 * g.pad + 8, H - 2 * g.pad + 8); c.setLineDash([]);
+    c.fillStyle = '#3a404c'; c.font = '10px system-ui'; c.textAlign = 'center'; c.fillText('AUDIENCE', W / 2, H - 4);
+    if (!L().fixtures.length) { c.fillStyle = '#8b93a3'; c.font = '13px system-ui'; c.fillText('No fixtures patched yet – add them on the Patch tab.', W / 2, H / 2); return; }
+    const sel = lighting.selection;
+    for (const f of L().fixtures) {
+      const inf = lighting.info.get(f.id); if (!inf) continue;
+      const v = lighting.last.get(f.id) || inf.def;
+      const col = F.previewColour(inf, v);
+      const dim = v._dim ?? 0;
+      const [x, y] = plotXY(f, g);
+      // beam glow
+      if (dim > 0.02) { const grd = c.createRadialGradient(x, y, 0, x, y, g.r * 2.2); grd.addColorStop(0, `rgba(${col.r * 255 | 0},${col.g * 255 | 0},${col.b * 255 | 0},${0.55 * dim})`); grd.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = grd; c.beginPath(); c.arc(x, y, g.r * 2.2, 0, Math.PI * 2); c.fill(); }
+      c.fillStyle = `rgb(${(col.r * (0.15 + 0.85 * dim)) * 255 | 0},${(col.g * (0.15 + 0.85 * dim)) * 255 | 0},${(col.b * (0.15 + 0.85 * dim)) * 255 | 0})`;
+      c.beginPath(); c.arc(x, y, g.r, 0, Math.PI * 2); c.fill();
+      const si = sel.indexOf(f.id);
+      c.lineWidth = si >= 0 ? 3 : 1; c.strokeStyle = si >= 0 ? '#facc15' : lighting.prog.has(f.id) ? '#f87171' : '#3a404c';
+      c.stroke(); c.lineWidth = 1;
+      if (inf.params.pan || inf.params.tilt) { // pan/tilt indicator
+        const pan = ((v.pan ?? 0.5) - 0.5) * 2 * Math.PI * ((inf.profile && inf.profile.panRange) || 540) / 360;
+        const len = g.r * (0.3 + 1.2 * (v.tilt ?? 0.5));
+        c.strokeStyle = 'rgba(255,255,255,0.7)'; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(pan) * len, y - Math.cos(pan) * len); c.stroke();
+      }
+      c.fillStyle = dim > 0.5 && (col.r + col.g + col.b) > 1.6 ? '#000' : '#e7e9ee';
+      c.font = `600 ${Math.max(9, g.r * 0.7)}px system-ui`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(String(f.fid ?? ''), x, y + 0.5);
+      c.textBaseline = 'alphabetic';
+    }
+    if (ui.plotDrag && ui.plotDrag.kind === 'rubber') {
+      const d = ui.plotDrag; c.strokeStyle = '#facc15'; c.setLineDash([3, 3]);
+      c.strokeRect(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1), Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0)); c.setLineDash([]);
+    }
+  }
+  function plotHit(x, y) {
+    const g = plotGeom();
+    let best = null, bd = g.r + 4;
+    for (const f of L().fixtures) { const [fx, fy] = plotXY(f, g); const d = Math.hypot(fx - x, fy - y); if (d < bd) { bd = d; best = f; } }
+    return best;
+  }
+  function plotEvents() {
+    const pos = (e) => { const r = plotCanvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    plotCanvas.addEventListener('pointerdown', (e) => {
+      const [x, y] = pos(e);
+      const f = plotHit(x, y);
+      plotCanvas.setPointerCapture(e.pointerId);
+      if (f) {
+        if (ui.arrange) {
+          if (!lighting.selection.includes(f.id)) lighting.select([f.id], e.shiftKey ? 'add' : 'set');
+          ui.plotDrag = { kind: 'move', x0: x, y0: y, start: lighting.selection.map((id) => { const fx = lighting.fixture(id); return [fx, fx.x, fx.y]; }) };
+        } else lighting.select([f.id], e.shiftKey || e.metaKey || e.ctrlKey ? 'toggle' : 'set');
+        ui.stepIdx = -1;
+      } else ui.plotDrag = { kind: 'rubber', x0: x, y0: y, x1: x, y1: y, add: e.shiftKey || e.metaKey || e.ctrlKey };
+      requestPlot();
+    });
+    plotCanvas.addEventListener('pointermove', (e) => {
+      const d = ui.plotDrag; if (!d) return;
+      const [x, y] = pos(e); const g = plotGeom();
+      if (d.kind === 'rubber') { d.x1 = x; d.y1 = y; }
+      else if (d.kind === 'move') {
+        const dx = (x - d.x0) / (g.W - 2 * g.pad), dy = (y - d.y0) / (g.H - 2 * g.pad);
+        for (const [fx, sx, sy] of d.start) { fx.x = Math.max(0, Math.min(1, sx + dx)); fx.y = Math.max(0, Math.min(1, sy + dy)); }
+        d.moved = true;
+      }
+      requestPlot();
+    });
+    plotCanvas.addEventListener('pointerup', () => {
+      const d = ui.plotDrag; ui.plotDrag = null;
+      if (d && d.kind === 'rubber') {
+        const g = plotGeom();
+        const [xa, xb] = [Math.min(d.x0, d.x1), Math.max(d.x0, d.x1)], [ya, yb] = [Math.min(d.y0, d.y1), Math.max(d.y0, d.y1)];
+        if (xb - xa < 3 && yb - ya < 3) { if (!d.add) lighting.select([]); }
+        else {
+          const hit = L().fixtures.filter((f) => { const [fx, fy] = plotXY(f, g); return fx >= xa && fx <= xb && fy >= ya && fy <= yb; })
+            .sort((a, b) => a.x - b.x || a.y - b.y).map((f) => f.id);
+          lighting.select(hit, d.add ? 'add' : 'set');
+        }
+      }
+      if (d && d.kind === 'move' && d.moved) markDirty();
+      requestPlot();
+    });
+  }
+
+  // ---------- programmer ----------
+  function renderGroupBar() {
+    const bar = $('#grpBar'); if (!bar) return;
+    bar.innerHTML = '';
+    bar.appendChild(btn('All', (e) => { ui.lastGroup = null; lighting.select(L().fixtures.map((f) => f.id), e.shiftKey ? 'add' : 'set'); }));
+    for (const gr of L().groups) {
+      const b = btn(gr.name, (e) => { ui.lastGroup = gr.id; ui.stepIdx = -1; lighting.select([...gr.fixtures], e.shiftKey || e.metaKey ? 'add' : 'set'); });
+      b.title = `${gr.fixtures.length} fixtures · shift-click to add`;
+      if (gr.fixtures.length && gr.fixtures.every((f) => lighting.selection.includes(f)) && gr.fixtures.length === lighting.selection.length) b.classList.add('on');
+      bar.appendChild(b);
+    }
+    if (!L().groups.length) bar.appendChild(el('<span class="help">Make groups on the Patch tab.</span>'));
+  }
+  function renderSelBar() {
+    const s = $('#selInfo'); if (s) s.textContent = selectionText() + (lighting.prog.size ? ` · programmer: ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'}` : '');
+    const bl = $('#progBlind'); if (bl) bl.classList.toggle('on', lighting.blind);
+    const bo = $('#progBlackout'); if (bo) bo.classList.toggle('danger', lighting.blackout);
+    const ar = $('#plotArrange'); if (ar) ar.classList.toggle('on', ui.arrange);
+  }
+  function stepSel(dir) {
+    const base = ui.lastGroup ? (lighting.group(ui.lastGroup) || {}).fixtures || [] : L().fixtures.map((f) => f.id);
+    if (!base.length) return;
+    ui.stepIdx = ui.stepIdx < 0 ? (dir > 0 ? 0 : base.length - 1) : (ui.stepIdx + dir + base.length) % base.length;
+    lighting.select([base[ui.stepIdx]]);
+  }
+  function renderProgrammer() {
+    renderGroupBar(); renderSelBar();
+    for (const b of document.querySelectorAll('#featTabs [data-feat]')) b.classList.toggle('on', b.dataset.feat === ui.feat);
+    const p = $('#featPanel'); if (!p) return;
+    p.innerHTML = '';
+    if (!L().fixtures.length) { p.appendChild(el('<div class="help">Patch some fixtures first (Patch tab).</div>')); return; }
+    if (!lighting.selection.length && ui.feat !== 'fx') p.appendChild(el('<div class="help warnline">Select fixtures on the plot or with the group buttons.</div>'));
+    ({ intensity: panelIntensity, colour: panelColour, position: panelPosition, beam: panelBeam, fx: panelFx, raw: panelRaw }[ui.feat] || panelIntensity)(p);
+  }
+  function paletteStrip(p, kind) {
+    const pals = L().palettes.filter((x) => x.kind === kind);
+    const wrap = el(`<div class="pstrip"><div class="pstrip-h">${KIND_LABEL[kind]} palettes</div><div class="tiles small"></div></div>`);
+    const tiles = wrap.querySelector('.tiles');
+    for (const pal of pals) tiles.appendChild(paletteTile(pal, () => { lighting.progPalette(pal); }));
+    const rec = btn('+ Record', () => recordPaletteDialog(kind)); rec.className = 'tile add';
+    tiles.appendChild(rec);
+    p.appendChild(wrap);
+  }
+  function paletteTile(pal, onclick) {
+    const sw = lighting.paletteSwatch(pal);
+    const t = el(`<button class="tile" title="${esc(pal.name)}"><span class="tnum">${esc(pal.number ?? '')}</span>${sw ? `<span class="tsw" style="background:${sw}"></span>` : ''}<span class="tname">${esc(pal.name)}</span></button>`);
+    t.onclick = onclick;
+    const used = lighting.selection.some((fid) => { const s = lighting.prog.get(fid); return s && s['@' + pal.kind] && s['@' + pal.kind].p === pal.id; });
+    if (used) t.classList.add('on');
+    return t;
+  }
+  function releaseBtn(feature) { return btn('Release ' + feature, () => lighting.progRelease(lighting.selection, feature), 'ghost'); }
+
+  function panelIntensity(p) {
+    const v = firstValue('dimmer');
+    p.appendChild(slider('Intensity', v ?? 0, (x) => lighting.progSet({ dimmer: x }), { active: inProg('dimmer') }));
+    const row = el('<div class="btnrow"></div>');
+    for (const lv of [0, 10, 25, 50, 75, 100]) row.appendChild(btn(lv === 0 ? 'Out' : lv === 100 ? 'Full' : lv + '%', () => lighting.progSet({ dimmer: lv / 100 })));
+    row.appendChild(btn('Locate', () => lighting.locate()));
+    row.appendChild(releaseBtn('intensity'));
+    p.appendChild(row);
+    paletteStrip(p, 'intensity');
+  }
+
+  // colour
+  function panelColour(p) {
+    const infs = selInfos();
+    const box = el('<div class="colourbox"><canvas width="300" height="150" class="hs"></canvas><div class="cside"><div class="cnow"></div><input class="chex" placeholder="#rrggbb"></div></div>');
+    const cv = box.querySelector('canvas'), cx = cv.getContext('2d');
+    for (let x = 0; x < 300; x++) for (let y = 0; y < 150; y += 3) { const c = F.hsvToRgb(x / 300, 1 - y / 150, 1); cx.fillStyle = F.rgbToHex(c); cx.fillRect(x, y, 1, 3); }
+    const hexIn = box.querySelector('.chex'), now = box.querySelector('.cnow');
+    const cur = lighting.selection.map((f) => lighting.progHex.get(f)).find(Boolean) || '';
+    hexIn.value = cur; now.style.background = cur || 'transparent';
+    const apply = (hex) => { hexIn.value = hex; now.style.background = hex; lighting.progColour(hex); };
+    let down = false;
+    const pick = (e) => { const r = cv.getBoundingClientRect(); const x = Math.max(0, Math.min(299, (e.clientX - r.left) * (300 / r.width))), y = Math.max(0, Math.min(149, (e.clientY - r.top) * (150 / r.height))); apply(F.rgbToHex(F.hsvToRgb(x / 300, 1 - y / 150, 1))); };
+    cv.onpointerdown = (e) => { down = true; cv.setPointerCapture(e.pointerId); pick(e); };
+    cv.onpointermove = (e) => { if (down) pick(e); };
+    cv.onpointerup = () => { down = false; };
+    hexIn.onchange = () => { if (F.hexToRgb(hexIn.value)) apply(hexIn.value.startsWith('#') ? hexIn.value : '#' + hexIn.value); };
+    p.appendChild(box);
+    const sw = el('<div class="swatches big"></div>');
+    for (const [name, hex] of SWATCHES) { const s = el(`<div class="swatch" title="${name}" style="background:${hex}"></div>`); s.onclick = () => apply(hex); sw.appendChild(s); }
+    p.appendChild(sw);
+    // colour wheel slots of the first selected wheel fixture
+    const wheelInf = infs.find((i) => i.params.colorwheel);
+    if (wheelInf) {
+      const caps = (wheelInf.caps.colorwheel || []).filter((c) => c.color || c.kind === 'open' || /open|white/i.test(c.label));
+      if (caps.length) {
+        const row = el('<div class="btnrow wrap"><span class="tb-label">Colour wheel:</span></div>');
+        for (const c of caps.slice(0, 40)) { const b = btn(c.label, () => lighting.progSetEach((inf) => (inf.profile === wheelInf.profile && inf.mode === wheelInf.mode ? { colorwheel: F.slotValue(c) } : null))); if (c.color) b.style.borderLeft = `6px solid ${c.color}`; row.appendChild(b); }
+        p.appendChild(row);
+      }
+    }
+    // individual colour channels present in the selection
+    const attrs = F.FEATURES.colour.filter((a) => !['colorwheel', 'colorwheel2', 'colormacro'].includes(a) && infs.some((i) => i.params[a]));
+    if (attrs.length) {
+      const grid = el('<div class="sgrid"></div>');
+      for (const a of attrs) grid.appendChild(slider(F.ATTR_LABEL[a], firstValue(a), (x) => lighting.progSet({ [a]: x }), { active: inProg(a) }));
+      p.appendChild(grid);
+    }
+    p.appendChild(el('<div class="btnrow"></div>')).appendChild(releaseBtn('colour'));
+    paletteStrip(p, 'colour');
+  }
+
+  // position
+  function panelPosition(p) {
+    const infs = selInfos().filter((i) => i.params.pan || i.params.tilt);
+    if (!infs.length) { p.appendChild(el('<div class="help">No moving fixtures selected.</div>')); paletteStrip(p, 'position'); return; }
+    const pad = el('<div class="xypad"><canvas width="260" height="200"></canvas><div class="xyhelp">Drag to move the selection. Pan ↔ · Tilt ↕</div></div>');
+    const cv = pad.querySelector('canvas'), cx = cv.getContext('2d');
+    const draw = () => {
+      cx.fillStyle = '#0d0f12'; cx.fillRect(0, 0, 260, 200);
+      cx.strokeStyle = '#2a2f38'; for (let i = 1; i < 4; i++) { cx.beginPath(); cx.moveTo(i * 65, 0); cx.lineTo(i * 65, 200); cx.stroke(); cx.beginPath(); cx.moveTo(0, i * 50); cx.lineTo(260, i * 50); cx.stroke(); }
+      for (const fid of lighting.selection) {
+        const inf = lighting.info.get(fid); if (!inf || !(inf.params.pan || inf.params.tilt)) continue;
+        const pv = lighting.progValue(fid, 'pan') ?? lighting.outputValue(fid, 'pan') ?? 0.5, tv = lighting.progValue(fid, 'tilt') ?? lighting.outputValue(fid, 'tilt') ?? 0.5;
+        cx.fillStyle = '#facc15'; cx.beginPath(); cx.arc(pv * 260, (1 - tv) * 200, 4, 0, Math.PI * 2); cx.fill();
+      }
+    };
+    draw();
+    let drag = null;
+    cv.onpointerdown = (e) => {
+      cv.setPointerCapture(e.pointerId);
+      drag = { x: e.clientX, y: e.clientY, base: new Map(lighting.selection.map((fid) => [fid, [lighting.progValue(fid, 'pan') ?? lighting.outputValue(fid, 'pan') ?? 0.5, lighting.progValue(fid, 'tilt') ?? lighting.outputValue(fid, 'tilt') ?? 0.5]])) };
+    };
+    cv.onpointermove = (e) => {
+      if (!drag) return;
+      const fine = e.altKey ? 0.15 : 1;
+      const dx = ((e.clientX - drag.x) / 260) * fine, dy = (-(e.clientY - drag.y) / 200) * fine;
+      lighting.progSetEach((inf) => { const b = drag.base.get(inf.fix.id); return b ? { pan: F.clamp01(b[0] + dx), tilt: F.clamp01(b[1] + dy) } : null; });
+      draw();
+    };
+    cv.onpointerup = () => { drag = null; renderProgrammer(); };
+    p.appendChild(pad);
+    const grid = el('<div class="sgrid"></div>');
+    grid.appendChild(slider('Pan', firstValue('pan'), (x) => lighting.progSet({ pan: x }), { active: inProg('pan'), fmt: (x) => Math.round((x - 0.5) * ((infs[0].profile && infs[0].profile.panRange) || 540)) + '°' }));
+    grid.appendChild(slider('Tilt', firstValue('tilt'), (x) => lighting.progSet({ tilt: x }), { active: inProg('tilt'), fmt: (x) => Math.round((x - 0.5) * ((infs[0].profile && infs[0].profile.tiltRange) || 270)) + '°' }));
+    // fan: spread pan (or tilt) across the selection order around each fixture's current value
+    let fanBase = null;
+    const fan = (attr) => slider('Fan ' + attr, 0.5, (x) => {
+      if (!fanBase) fanBase = new Map(lighting.selection.map((fid) => [fid, lighting.progValue(fid, attr) ?? lighting.outputValue(fid, attr) ?? 0.5]));
+      const amt = (x - 0.5) * 0.6;
+      lighting.progSetEach((inf, i, n) => { const b = fanBase.get(inf.fix.id); return b === undefined ? null : { [attr]: F.clamp01(b + amt * (n > 1 ? i / (n - 1) - 0.5 : 0) * 2) }; });
+      draw();
+    }, { fmt: (x) => Math.round((x - 0.5) * 200) + '', onstart: () => { fanBase = null; } });
+    grid.appendChild(fan('pan')); grid.appendChild(fan('tilt'));
+    p.appendChild(grid);
+    const row = el('<div class="btnrow"></div>');
+    row.append(btn('Centre', () => { lighting.progSet({ pan: 0.5, tilt: 0.5 }); draw(); }), btn('Flip pan', () => { lighting.progSetEach((inf) => { const v = lighting.progValue(inf.fix.id, 'pan') ?? lighting.outputValue(inf.fix.id, 'pan') ?? 0.5; const half = 180 / ((inf.profile && inf.profile.panRange) || 540); return { pan: F.clamp01(v + (v > 0.5 ? -half : half)) }; }); draw(); }), releaseBtn('position'));
+    p.appendChild(row);
+    paletteStrip(p, 'position');
+  }
+
+  // beam
+  function panelBeam(p) {
+    const infs = selInfos();
+    const attrs = F.FEATURES.beam.filter((a) => infs.some((i) => i.params[a]));
+    if (!attrs.length) p.appendChild(el('<div class="help">No beam attributes on the selected fixtures.</div>'));
+    for (const a of attrs) {
+      const ref = infs.find((i) => i.params[a]);
+      const caps = (ref.caps[a] || []).filter((c) => c.label && c.max - c.min < 200);
+      const sec = el(`<div class="bsec"><div class="bsec-h">${esc(F.ATTR_LABEL[a])}</div></div>`);
+      sec.appendChild(slider('', firstValue(a), (x) => lighting.progSet({ [a]: x }), { active: inProg(a), max: 255, fmt: (x) => { const c = F.capAt(ref, a, x / 1); return `${Math.round(x * 255)}${c ? ' · ' + c.label : ''}`; } }));
+      if (caps.length && caps.length <= 48 && ['gobo', 'gobo2', 'prism', 'shutter', 'frost', 'goborot', 'prismrot', 'iris'].includes(a)) {
+        const row = el('<div class="btnrow wrap caps"></div>');
+        const seen = new Set();
+        for (const c of caps) {
+          if (seen.has(c.label) || /shake|cycle|random|reverse/i.test(c.label) && a.startsWith('gobo') && !a.endsWith('rot')) continue;
+          seen.add(c.label);
+          row.appendChild(btn(c.label, () => lighting.progSetEach((inf) => (inf.profile === ref.profile && inf.mode === ref.mode ? { [a]: F.slotValue(c) } : inf.params[a] && a === 'shutter' && c.kind ? (() => { const m = (inf.caps.shutter || []).find((x) => x.kind === c.kind); return m ? { shutter: F.slotValue(m) } : null; })() : null))));
+        }
+        sec.appendChild(row);
+      }
+      p.appendChild(sec);
+    }
+    p.appendChild(el('<div class="btnrow"></div>')).appendChild(releaseBtn('beam'));
+    paletteStrip(p, 'beam');
+  }
+
+  // FX
+  function panelFx(p) {
+    p.appendChild(el('<div class="help">Pick an effect to run it on the selected fixtures, in selection order (the order you clicked them, or the group’s order). Adjust it, then record it into a cue like any other value.</div>'));
+    const over = ui.fxOver;
+    const grid = el('<div class="sgrid"></div>');
+    const num = (label, key, def, min, max, step) => {
+      const f = el(`<div class="field"><label>${label}</label><input type="number" step="${step}" min="${min}" max="${max}" placeholder="${def}"></div>`);
+      const i = f.querySelector('input'); i.value = over[key] ?? '';
+      i.oninput = () => { if (i.value === '') delete over[key]; else over[key] = Number(i.value); reapply(); };
+      return f;
+    };
+    grid.append(num('Rate (BPM)', 'rate', 'from FX', 1, 600, 1), num('Size (0–1)', 'size', 'from FX', 0, 1, 0.05), num('Spread (°)', 'spread', 'from FX', 0, 720, 15), num('Wings', 'wings', 'from FX', 1, 8, 1));
+    p.appendChild(grid);
+    const dirRow = el('<div class="btnrow"></div>');
+    dirRow.append(btn('Direction ⇄', () => { over.dir = (over.dir || 1) * -1; reapply(); }), btn('Reset overrides', () => { ui.fxOver = {}; renderProgrammer(); }));
+    p.appendChild(dirRow);
+    function reapply() { // re-run running programmer FX with new overrides
+      const done = new Set();
+      for (const inst of lighting.progFx.values()) {
+        const k = inst.ref.fx + JSON.stringify(inst.ref.targets);
+        if (done.has(k)) continue; done.add(k);
+        lighting.progFxApply(inst.ref.fx, { ...inst.ref.over, ...over }, inst.ref.targets.fixtures);
+      }
+    }
+    for (const kind of ['intensity', 'position', 'colour', 'beam']) {
+      const list = L().fx.filter((x) => x.kind === kind);
+      if (!list.length) continue;
+      const sec = el(`<div class="bsec"><div class="bsec-h">${KIND_LABEL[kind]} FX</div><div class="tiles small"></div></div>`);
+      const tiles = sec.querySelector('.tiles');
+      for (const fx of list) {
+        const running = lighting.selection.some((fid) => { const r = lighting.progFx.get(fid + '|' + kind); return r && r.ref.fx === fx.id; });
+        const t = el(`<button class="tile ${running ? 'on' : ''}"><span class="tname">${esc(fx.name)}</span></button>`);
+        t.onclick = () => { if (!lighting.selection.length) { log('Select fixtures first'); return; } lighting.progFxApply(fx.id, over); };
+        tiles.appendChild(t);
+      }
+      const stop = btn('Stop', () => lighting.progFxStop(kind)); stop.className = 'tile add';
+      tiles.appendChild(stop);
+      p.appendChild(sec);
+    }
+    const running = [...new Set([...lighting.progFx.values()].map((i) => i.def.name + ' · ' + i.ref.targets.fixtures.length + ' fixtures'))];
+    p.appendChild(el(`<div class="help">Running in programmer: ${running.length ? esc(running.join(', ')) : 'none'}. Edit FX on the Palettes tab.</div>`));
+  }
+
+  // raw channels
+  function panelRaw(p) {
+    const infs = selInfos();
+    if (!infs.length) return;
+    const attrs = F.ALL_ATTRS.filter((a) => infs.some((i) => F.hasAttr(i, a)));
+    p.appendChild(el('<div class="help">Every attribute on the selected fixtures (0–255). Values go to all selected fixtures that have the attribute.</div>'));
+    const grid = el('<div class="sgrid"></div>');
+    for (const a of attrs) {
+      const ref = infs.find((i) => F.hasAttr(i, a));
+      grid.appendChild(slider(F.ATTR_LABEL[a] || a, firstValue(a), (x) => lighting.progSet({ [a]: x }), { active: inProg(a), max: 255, fmt: (x) => { const c = F.capAt(ref, a, x); return `${Math.round(x * 255)}${c ? ' · ' + c.label : ''}`; } }));
+    }
+    p.appendChild(grid);
+    p.appendChild(el('<div class="btnrow"></div>')).appendChild(releaseBtn('control'));
+  }
+
+  // ---------- record ----------
+  function selectedLightCue() { const f = state.selectedId && findCue(state.selectedId); return f && f.cue.type === 'light' ? f.cue : null; }
+  function recordCueDialog() {
+    if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty – set some values first.'); return; }
+    const existing = selectedLightCue();
+    const owner = window.Timeline && Timeline.ownerId ? findCue(Timeline.ownerId) : null;
+    const group = owner && owner.cue.type === 'group' ? owner.cue : null;
+    const tl = window.Timeline && Timeline._tl;
+    const live = group ? engine.liveInstance(group.id) : null;
+    const tlTime = live ? live.position() : tl && tl.cursor !== null ? tl.cursor : null;
+    openModal(`<h2>Record light cue</h2>
+      <div class="row2"><div class="field"><label>Name</label><input id="rcName" value="Look"></div><div class="field"><label>Fade (s)</label><input id="rcFade" type="number" step="0.1" value="2"></div></div>
+      <div class="check"><input type="checkbox" id="rcBlock"><label for="rcBlock">Block – everything not in this cue goes to its default (blackout for intensity)</label></div>
+      <div class="check"><input type="checkbox" id="rcSel"><label for="rcSel">Only record the selected fixtures</label></div>
+      <div class="btnrow" style="margin-top:14px;flex-direction:column;align-items:stretch">
+        <button id="rcAfter" class="primary">New cue after the selected cue in the cue list</button>
+        ${group ? `<button id="rcTl">New cue in timeline ${esc(group.number || group.name)} at ${tlTime !== null ? Timeline && fmtT(tlTime) : '0:00.0'}</button>` : ''}
+        ${existing ? `<button id="rcMerge">Update “${esc(existing.name)}” (merge the programmer into it)</button><button id="rcReplace">Replace “${esc(existing.name)}” with the programmer</button>` : ''}
+      </div>
+      <div class="modal-actions"><button id="rcCancel">Cancel</button></div>`, (root) => {
+      const data = () => {
+        const d = lighting.progToLight($('#rcSel', root).checked);
+        return { ...emptyLight(), ...d, fade: Number($('#rcFade', root).value) || 0, block: $('#rcBlock', root).checked };
+      };
+      $('#rcCancel', root).onclick = closeModal;
+      $('#rcAfter', root).onclick = () => {
+        const cue = makeCue('light', { name: $('#rcName', root).value || 'Look', light: data() });
+        const sel = selected();
+        if (sel && sel.parent) { // a cue inside a group is selected: add after its group
+          const top = sel.parent; const i = state.show.cues.indexOf(top); state.show.cues.splice(i + 1, 0, cue); markDirty(); select(cue.id);
+        } else insertCue(cue);
+        closeModal(); log(`Recorded light cue “${cue.name}”`); setTab('cues');
+      };
+      if (group) $('#rcTl', root).onclick = () => {
+        const cue = makeCue('light', { name: $('#rcName', root).value || 'Look', light: data(), preWait: Math.max(0, Math.round((tlTime || 0) * 100) / 100) });
+        group.children.push(cue);
+        const master = ShowEngine.findMasterCue(group, resolvePath);
+        group.children.sort((a, b) => (a === master ? -1 : b === master ? 1 : (a.atAudioEnd ? 1e9 : Number(a.preWait) || 0) - (b.atAudioEnd ? 1e9 : Number(b.preWait) || 0)));
+        state.collapsed.delete(group.id); markDirty(); select(cue.id); closeModal(); log(`Recorded “${cue.name}” at ${fmtT(cue.preWait)} in ${group.number || group.name}`); setTab('cues');
+      };
+      if (existing) {
+        $('#rcMerge', root).onclick = () => { const d = data(); lighting.mergeLight(existing.light = existing.light || emptyLight(), d); markDirty(); renderList(); renderInspector(); closeModal(); log(`Updated “${existing.name}”`); };
+        $('#rcReplace', root).onclick = () => { const d = data(); existing.light = { ...existing.light, groups: d.groups, fixtures: d.fixtures, fx: d.fx }; markDirty(); renderList(); renderInspector(); closeModal(); log(`Replaced “${existing.name}”`); };
+      }
+    });
+  }
+  function fmtT(t) { const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + s.toFixed(1).padStart(4, '0'); }
+  function recordPaletteDialog(kind) {
+    if (!lighting.prog.size) { alert('The programmer is empty – set some values first.'); return; }
+    const pals = L().palettes.filter((x) => x.kind === kind);
+    openModal(`<h2>Record ${KIND_LABEL[kind].toLowerCase()} ${kind === 'all' ? '' : 'palette'}</h2>
+      <div class="field"><label>Name</label><input id="rpName" value=""></div>
+      <div class="help">Records the ${kind === 'all' ? 'programmer values (every attribute)' : KIND_LABEL[kind].toLowerCase() + ' values'} of the ${lighting.selection.length ? 'selected' : 'programmer’s'} fixtures. Cues that use a palette follow it when you update it later.</div>
+      ${pals.length ? `<div class="field"><label>…or update an existing one (merge)</label><select id="rpExisting"><option value="">— new palette —</option>${pals.map((x) => `<option value="${x.id}">${esc((x.number ?? '') + ' ' + x.name)}</option>`).join('')}</select></div>` : ''}
+      <div class="modal-actions"><button id="rpCancel">Cancel</button><button class="primary" id="rpOk">Record</button></div>`, (root) => {
+      const nameIn = $('#rpName', root); nameIn.focus();
+      $('#rpCancel', root).onclick = closeModal;
+      $('#rpOk', root).onclick = () => {
+        const exId = $('#rpExisting', root) ? $('#rpExisting', root).value : '';
+        const ex = exId ? lighting.palette(exId) : null;
+        const pal = lighting.recordPalette(kind, nameIn.value || (kind === 'colour' && lighting.progHex.size ? 'Colour' : KIND_LABEL[kind]), ex);
+        if (!pal) { alert('Nothing to record for that kind of palette.'); return; }
+        if (ex && nameIn.value) ex.name = nameIn.value;
+        // the selection now uses the palette
+        lighting.progPalette(pal, lighting.selection.filter((f) => pal.byFixture[f]));
+        markDirty(); closeModal(); renderProgrammer(); if (ui.tab === 'palettes') renderPalettes();
+        log(`${ex ? 'Updated' : 'Recorded'} ${KIND_LABEL[kind].toLowerCase()} palette “${pal.name}”`);
+      };
+    });
+  }
+
+  // ---------- palettes screen ----------
+  function renderPalettes() { renderPalCols(); renderPalEditor(); }
+  function renderPalCols() {
+    const root = $('#palCols'); if (!root) return;
+    root.innerHTML = '';
+    for (const kind of ['intensity', 'colour', 'position', 'beam', 'all']) {
+      const col = el(`<div class="palcol"><div class="palcol-h"><span>${KIND_LABEL[kind]}</span></div><div class="tiles"></div></div>`);
+      const tiles = col.querySelector('.tiles');
+      for (const pal of L().palettes.filter((x) => x.kind === kind).sort((a, b) => (a.number || 0) - (b.number || 0))) {
+        const t = paletteTile(pal, (e) => { if (ui.palEditMode || e.altKey) { ui.palEdit = { type: 'pal', id: pal.id }; renderPalettes(); } else { lighting.progPalette(pal); log(`Applied ${pal.name} to ${lighting.selection.length} fixtures`); renderPalettes(); } });
+        if (ui.palEdit && ui.palEdit.id === pal.id) t.classList.add('editing');
+        tiles.appendChild(t);
+      }
+      const rec = btn('+ Record', () => recordPaletteDialog(kind)); rec.className = 'tile add'; tiles.appendChild(rec);
+      root.appendChild(col);
+    }
+    const fxcol = el('<div class="palcol"><div class="palcol-h"><span>FX</span></div><div class="tiles"></div></div>');
+    const ft = fxcol.querySelector('.tiles');
+    for (const fx of L().fx) {
+      const t = el(`<button class="tile"><span class="tnum">${esc(KIND_LABEL[fx.kind].slice(0, 3))}</span><span class="tname">${esc(fx.name)}</span></button>`);
+      t.onclick = (e) => { if (ui.palEditMode || e.altKey) { ui.palEdit = { type: 'fx', id: fx.id }; renderPalettes(); } else { if (!lighting.selection.length) { log('Select fixtures first (Programmer tab)'); return; } lighting.progFxApply(fx.id, ui.fxOver); } };
+      if (ui.palEdit && ui.palEdit.id === fx.id) t.classList.add('editing');
+      ft.appendChild(t);
+    }
+    const addFx = btn('+ New FX', () => { const fx = { ...window.LightingEngine.defaultFx()[0], id: nid('fx'), name: 'New FX' }; L().fx.push(fx); markDirty(); ui.palEdit = { type: 'fx', id: fx.id }; renderPalettes(); }); addFx.className = 'tile add';
+    ft.appendChild(addFx);
+    root.appendChild(fxcol);
+    $('#palEditToggle').classList.toggle('on', !!ui.palEditMode);
+    $('#palSel').textContent = selectionText();
+  }
+  function renderPalEditor() {
+    const box = $('#palEditor'); box.innerHTML = '';
+    const pe = ui.palEdit;
+    if (!pe) { box.appendChild(el('<div class="help">Click a tile to apply it to the selected fixtures. Turn on <b>Edit</b> (or Alt-click a tile) to rename, update or delete it.</div>')); return; }
+    if (pe.type === 'pal') {
+      const pal = lighting.palette(pe.id); if (!pal) { ui.palEdit = null; return renderPalEditor(); }
+      box.appendChild(el(`<h3>${KIND_LABEL[pal.kind]} palette</h3>`));
+      const r = el('<div class="row2"></div>');
+      r.appendChild(field('Number', bindInput(pal, 'number', { type: 'number', after: () => renderPalettesSoon() })));
+      r.appendChild(field('Name', bindInput(pal, 'name', { after: () => renderPalettesSoon() })));
+      box.appendChild(r);
+      if (pal.kind === 'colour') box.appendChild(field('Swatch / fallback colour', bindInput(pal, 'hex', { placeholder: '#ff0000', after: () => renderPalettesSoon() }), 'Fixtures not recorded in this palette get this colour, converted for them.'));
+      if (pal.kind === 'intensity') { const g = pal.generic = pal.generic || { dimmer: 1 }; box.appendChild(slider('Level for every fixture', g.dimmer, (x) => { g.dimmer = x; for (const k of Object.keys(pal.byFixture || {})) pal.byFixture[k].dimmer = x; for (const k of Object.keys(pal.byType || {})) pal.byType[k].dimmer = x; markDirty(); renderPalettesSoon(); })); }
+      const n = Object.keys(pal.byFixture || {}).length;
+      box.appendChild(el(`<div class="help">Holds values for ${n} fixture${n === 1 ? '' : 's'} and ${Object.keys(pal.byType || {}).length} fixture type(s). Used by ${countUses(pal.id)} cue(s).</div>`));
+      const row = el('<div class="btnrow wrap"></div>');
+      row.append(
+        btn('Update from programmer', () => { if (lighting.recordPalette(pal.kind, pal.name, pal)) { markDirty(); log(`Updated ${pal.name}`); renderPalettes(); } }),
+        btn('Select its fixtures', () => lighting.select(Object.keys(pal.byFixture || {}).filter((f) => lighting.info.has(f)))),
+        btn('Delete', () => { const u = countUses(pal.id); if (!confirm(`Delete palette “${pal.name}”?${u ? ` ${u} cue(s) use it and will lose those values.` : ''}`)) return; L().palettes.splice(L().palettes.indexOf(pal), 1); ui.palEdit = null; markDirty(); renderPalettes(); }, 'danger-text')
+      );
+      box.appendChild(row);
+    } else {
+      const fx = L().fx.find((x) => x.id === pe.id); if (!fx) { ui.palEdit = null; return renderPalEditor(); }
+      box.appendChild(el('<h3>FX</h3>'));
+      box.appendChild(field('Name', bindInput(fx, 'name', { after: () => renderPalettesSoon() })));
+      box.appendChild(field('Acts on', bindInput(fx, 'kind', { type: 'select', options: [['intensity', 'Intensity'], ['position', 'Position (pan/tilt)'], ['colour', 'Colour'], ['beam', 'Beam attribute']], rerender: true, after: () => renderPalettesSoon(true) })));
+      if (fx.kind === 'intensity' || fx.kind === 'beam') box.appendChild(field('Waveform', bindInput(fx, 'wave', { type: 'select', options: [['sine', 'Sine (smooth)'], ['square', 'Square (on/off)'], ['pulse', 'Pulse (flash and decay)'], ['chase', 'Chase (one at a time)'], ['saw', 'Saw up'], ['ramp', 'Ramp down'], ['triangle', 'Triangle'], ['random', 'Random (sparkle)']] })));
+      if (fx.kind === 'beam') box.appendChild(field('Attribute', bindInput(fx, 'attr', { type: 'select', options: ['zoom', 'focus', 'iris', 'frost', 'goborot', 'prismrot'].map((a) => [a, F.ATTR_LABEL[a]]) })));
+      if (fx.kind === 'position') box.appendChild(field('Path', bindInput(fx, 'path', { type: 'select', options: [['circle', 'Circle'], ['eight', 'Figure 8'], ['pan', 'Pan sweep'], ['tilt', 'Tilt sweep']] })));
+      if (fx.kind === 'colour') {
+        box.appendChild(field('Colours (hex, comma separated)', (() => { const i = document.createElement('input'); i.value = (fx.colours || []).join(', '); i.oninput = () => { fx.colours = i.value.split(/[ ,]+/).filter((x) => F.hexToRgb(x)).map((x) => (x.startsWith('#') ? x : '#' + x)); markDirty(); }; return i; })()));
+        box.appendChild(field('Between colours', bindInput(fx, 'colourMode', { type: 'select', options: [['step', 'Snap'], ['fade', 'Fade']] })));
+      }
+      const g = el('<div class="row2"></div>');
+      g.append(field('Rate (BPM)', bindInput(fx, 'rate', { type: 'number', step: '1' })), field('Size (0–1)', bindInput(fx, 'size', { type: 'number', step: '0.05' })),
+        field('Spread (° across fixtures)', bindInput(fx, 'spread', { type: 'number', step: '15' })), field('Wings (mirror groups)', bindInput(fx, 'wings', { type: 'number', step: '1' })));
+      if (fx.kind !== 'position' && fx.kind !== 'colour') g.append(field('Duty (square, 0–1)', bindInput(fx, 'duty', { type: 'number', step: '0.05' })));
+      g.append(field('Direction', bindInput(fx, 'dir', { type: 'select', options: [['1', 'Forward'], ['-1', 'Reverse']], after: () => { fx.dir = Number(fx.dir); } })));
+      box.appendChild(g);
+      box.appendChild(el('<div class="help">Spread 0 = all fixtures together, 360 = evenly spaced across the selection. Changes apply to every cue that uses this FX.</div>'));
+      const row = el('<div class="btnrow"></div>');
+      row.append(btn('Run on selection', () => lighting.progFxApply(fx.id, ui.fxOver)), btn('Duplicate', () => { const c = { ...JSON.parse(JSON.stringify(fx)), id: nid('fx'), name: fx.name + ' copy' }; L().fx.push(c); markDirty(); ui.palEdit = { type: 'fx', id: c.id }; renderPalettes(); }),
+        btn('Delete', () => { if (!confirm(`Delete FX “${fx.name}”? Cues keep a copy of its settings.`)) return; L().fx.splice(L().fx.indexOf(fx), 1); ui.palEdit = null; markDirty(); renderPalettes(); }, 'danger-text'));
+      box.appendChild(row);
+    }
+  }
+  let palTimer = null;
+  function renderPalettesSoon(editor) { clearTimeout(palTimer); palTimer = setTimeout(() => { renderPalCols(); if (editor) renderPalEditor(); }, 150); }
+  function countUses(pid) {
+    let n = 0;
+    walk(state.show.cues, (c) => { if (c.type === 'light' && JSON.stringify(c.light || {}).includes(pid)) n++; });
+    return n;
+  }
+
+  // ---------- patch screen ----------
+  function renderPatch() { renderPatchTable(); renderPatchSide(); }
+  function renderPatchTable() {
+    const body = $('#patchBody'); if (!body) return;
+    const bad = lighting.conflicts();
+    const fixtures = [...L().fixtures].sort((a, b) => (Number(a.fid) || 0) - (Number(b.fid) || 0));
+    body.innerHTML = fixtures.map((f) => {
+      const inf = lighting.info.get(f.id);
+      const prof = inf && inf.profile;
+      const groups = L().groups.filter((g) => g.fixtures.includes(f.id)).map((g) => g.name).join(', ');
+      return `<tr data-id="${f.id}" class="${ui.patchSel.includes(f.id) ? 'selected' : ''} ${bad.has(f.id) ? 'conflict' : ''}">
+        <td class="tnum">${esc(f.fid)}</td><td>${esc(f.name || '')}</td>
+        <td title="${esc(prof ? prof.source : '')}">${prof ? esc(prof.manufacturer + ' ' + prof.model) : '<span style="color:#fca5a5">missing profile</span>'}</td>
+        <td>${esc(inf && inf.mode ? inf.mode.name : f.mode)}</td>
+        <td>${f.universe}.${f.address}${bad.has(f.id) ? ' ⚠' : ''}</td><td>${inf && inf.mode ? inf.mode.footprint : ''}</td><td>${esc(groups)}</td></tr>`;
+    }).join('') || '<tr><td colspan="7" class="help" style="padding:24px;text-align:center">No fixtures yet. Click “Add fixtures…”.</td></tr>';
+    $('#patchCount').textContent = `${L().fixtures.length} fixtures · ${lighting.universes().length} universe(s)${bad.size ? ` · ${bad.size} with address conflicts` : ''}`;
+  }
+  function renderPatchSide() {
+    const box = $('#patchSide'); box.innerHTML = '';
+    const sel = ui.patchSel.map((id) => lighting.fixture(id)).filter(Boolean);
+    // selected fixture(s)
+    const s1 = el(`<div class="pside"><h3>${sel.length ? sel.length === 1 ? 'Fixture' : sel.length + ' fixtures' : 'Fixture'}</h3></div>`);
+    if (!sel.length) s1.appendChild(el('<div class="help">Select fixtures in the list (Shift/Cmd for several).</div>'));
+    else if (sel.length === 1) {
+      const f = sel[0]; const inf = lighting.info.get(f.id); const prof = inf && inf.profile;
+      const r = el('<div class="row3"></div>');
+      r.append(field('Fixture #', bindInput(f, 'fid', { type: 'number', after: () => { markDirty(); renderPatchSoon(); } })),
+        field('Universe', bindInput(f, 'universe', { type: 'number', after: () => { changed('patch'); renderPatchSoon(); } })),
+        field('Address', bindInput(f, 'address', { type: 'number', after: () => { changed('patch'); renderPatchSoon(); } })));
+      s1.appendChild(r);
+      s1.appendChild(field('Name', bindInput(f, 'name', { after: () => renderPatchSoon() })));
+      if (prof) s1.appendChild(field('Mode', bindInput(f, 'mode', { type: 'select', options: prof.modes.map((m) => [m.name, `${m.name} (${m.footprint} ch)`]), after: () => { changed('patch'); renderPatchSoon(true); } })));
+      s1.appendChild(bindInput(f, 'invertPan', { type: 'checkbox', label: 'Invert pan', after: () => changed('patch') }));
+      s1.appendChild(bindInput(f, 'invertTilt', { type: 'checkbox', label: 'Invert tilt', after: () => changed('patch') }));
+      if (prof) {
+        s1.appendChild(el(`<div class="help">${esc(prof.manufacturer)} ${esc(prof.model)} · ${esc(prof.source)} profile${inf.virtualDimmer ? ' · no dimmer channel: intensity scales the colour channels' : ''}</div>`));
+        const chs = (inf.mode ? inf.mode.channels : []).map((c, i) => `<tr><td>${Number(f.address) + i}</td><td>${esc(c.name)}</td><td>${esc(c.fine ? (F.ATTR_LABEL[c.attr] || c.attr) + ' fine' : F.ATTR_LABEL[c.attr] || c.attr)}</td></tr>`).join('');
+        s1.appendChild(el(`<details class="chlist"><summary>Channels</summary><table class="simple"><tr><th>DMX</th><th>Channel</th><th>Treated as</th></tr>${chs}</table></details>`));
+        s1.appendChild(btn('Edit a copy of this profile…', () => profileEditor(prof, f)));
+      }
+    } else {
+      const r = el('<div class="btnrow wrap"></div>');
+      r.append(btn('Re-address in a row…', () => readdress(sel)), btn('Renumber…', () => renumber(sel)));
+      s1.appendChild(r);
+      const p = lighting.info.get(sel[0].id) && lighting.info.get(sel[0].id).profile;
+      if (p && sel.every((f) => f.profile === sel[0].profile)) {
+        s1.appendChild(field('Mode (all selected)', (() => { const s = document.createElement('select'); p.modes.forEach((m) => { const o = document.createElement('option'); o.value = m.name; o.textContent = `${m.name} (${m.footprint} ch)`; s.appendChild(o); }); s.value = sel[0].mode; s.onchange = () => { sel.forEach((f) => { f.mode = s.value; }); changed('patch'); renderPatch(); }; return s; })()));
+      }
+    }
+    if (sel.length) {
+      const r2 = el('<div class="btnrow wrap"></div>');
+      r2.append(btn('Select in programmer', () => { lighting.select(sel.map((f) => f.id)); setTab('programmer'); }), btn('Delete', () => deleteFixtures(sel), 'danger-text'));
+      s1.appendChild(r2);
+    }
+    box.appendChild(s1);
+
+    // groups
+    const s2 = el('<div class="pside"><h3>Groups</h3><div class="glist"></div></div>');
+    const gl = s2.querySelector('.glist');
+    for (const g of L().groups) {
+      const row = el(`<div class="grow"><input value="${esc(g.name)}"><span class="gcount">${g.fixtures.length}</span></div>`);
+      const inp = row.querySelector('input');
+      inp.oninput = () => { g.name = inp.value; markDirty(); };
+      const sb = btn('Select', () => { ui.patchSel = [...g.fixtures]; renderPatch(); });
+      const setb = btn('= selection', () => { if (!sel.length) return; g.fixtures = sel.map((f) => f.id); markDirty(); renderPatch(); }); setb.title = 'Make the group exactly the selected fixtures, in list order';
+      const addb = btn('+', () => { for (const f of sel) if (!g.fixtures.includes(f.id)) g.fixtures.push(f.id); markDirty(); renderPatch(); }); addb.title = 'Add the selected fixtures';
+      const remb = btn('−', () => { g.fixtures = g.fixtures.filter((x) => !ui.patchSel.includes(x)); markDirty(); renderPatch(); }); remb.title = 'Remove the selected fixtures';
+      const up = btn('↑', () => { const i = L().groups.indexOf(g); if (i > 0) { L().groups.splice(i, 1); L().groups.splice(i - 1, 0, g); markDirty(); renderPatch(); } });
+      const del = btn('✕', () => { if (confirm(`Delete group “${g.name}”? Cues that use it will lose those values.`)) { L().groups.splice(L().groups.indexOf(g), 1); markDirty(); renderPatch(); } }, 'danger-text');
+      row.append(sb, setb, addb, remb, up, del);
+      gl.appendChild(row);
+    }
+    const ng = btn(sel.length ? `New group from ${sel.length} selected` : 'New empty group', () => { L().groups.push({ id: nid('g'), name: 'Group ' + (L().groups.length + 1), fixtures: sel.map((f) => f.id) }); markDirty(); renderPatch(); });
+    s2.appendChild(el('<div class="btnrow"></div>')).appendChild(ng);
+    s2.appendChild(el('<div class="help">Group order is the order FX run across the fixtures. Cues can store values for whole groups, so changing a group changes those cues.</div>'));
+    box.appendChild(s2);
+
+    // DMX monitor
+    const s3 = el('<div class="pside"><h3>DMX monitor</h3></div>');
+    const unis = lighting.universes();
+    if (!unis.length) s3.appendChild(el('<div class="help">Nothing patched.</div>'));
+    else {
+      const pick = document.createElement('select');
+      unis.forEach((u) => { const o = document.createElement('option'); o.value = u; o.textContent = 'Universe ' + u; pick.appendChild(o); });
+      pick.value = String(ui.monUni && unis.includes(ui.monUni) ? ui.monUni : unis[0]);
+      pick.onchange = () => { ui.monUni = Number(pick.value); };
+      s3.appendChild(pick);
+      s3.appendChild(el('<div id="dmxMon" class="dmxmon"></div>'));
+    }
+    box.appendChild(s3);
+  }
+  let patchTimer = null;
+  function renderPatchSoon(side) { clearTimeout(patchTimer); patchTimer = setTimeout(() => { renderPatchTable(); if (side) renderPatchSide(); }, 250); }
+  setInterval(() => {
+    const mon = $('#dmxMon'); if (!mon || ui.tab !== 'patch') return;
+    const u = ui.monUni || lighting.universes()[0];
+    const b = lighting.out.get(u) || new Uint8Array(512);
+    let html = '';
+    for (let i = 0; i < 512; i++) html += `<span class="${b[i] ? 'on' : ''}" title="${i + 1}: ${b[i]}">${b[i]}</span>`;
+    mon.innerHTML = html;
+  }, 200);
+
+  function patchEvents() {
+    $('#patchBody').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr[data-id]'); if (!tr) return;
+      const id = tr.dataset.id;
+      if (e.shiftKey && ui.patchSel.length) {
+        const order = [...document.querySelectorAll('#patchBody tr[data-id]')].map((r) => r.dataset.id);
+        const a = order.indexOf(ui.patchSel[ui.patchSel.length - 1]), b = order.indexOf(id);
+        const range = order.slice(Math.min(a, b), Math.max(a, b) + 1);
+        ui.patchSel = [...new Set([...ui.patchSel, ...range])];
+      } else if (e.metaKey || e.ctrlKey) { const i = ui.patchSel.indexOf(id); if (i >= 0) ui.patchSel.splice(i, 1); else ui.patchSel.push(id); }
+      else ui.patchSel = [id];
+      renderPatch();
+    });
+    $('#patchAdd').onclick = addFixturesDialog;
+    $('#patchImport').onclick = importProfiles;
+    $('#patchCustom').onclick = () => profileEditor(null);
+    $('#patchAll').onclick = () => { ui.patchSel = L().fixtures.map((f) => f.id); renderPatch(); };
+  }
+  function deleteFixtures(sel) {
+    if (!confirm(`Delete ${sel.length} fixture(s)? Cues and palettes lose their values for them.`)) return;
+    const ids = new Set(sel.map((f) => f.id));
+    L().fixtures = L().fixtures.filter((f) => !ids.has(f.id));
+    for (const g of L().groups) g.fixtures = g.fixtures.filter((f) => !ids.has(f));
+    ui.patchSel = [];
+    changed('patch'); renderPatch();
+  }
+  function readdress(sel) {
+    const u = Number(prompt('Universe', sel[0].universe)); if (!u) return;
+    const a = Number(prompt('Start address', sel[0].address)); if (!a) return;
+    const gap = Number(prompt('Gap between fixtures (channels)', '0')) || 0;
+    let addr = a;
+    for (const f of [...sel].sort((x, y) => (Number(x.fid) || 0) - (Number(y.fid) || 0))) {
+      const inf = lighting.info.get(f.id); f.universe = u; f.address = addr; addr += (inf && inf.mode ? inf.mode.footprint : 1) + gap;
+    }
+    changed('patch'); renderPatch();
+  }
+  function renumber(sel) {
+    const s = Number(prompt('First fixture number', sel[0].fid)); if (!Number.isFinite(s)) return;
+    [...sel].sort((x, y) => (Number(x.fid) || 0) - (Number(y.fid) || 0)).forEach((f, i) => { f.fid = s + i; });
+    markDirty(); renderPatch();
+  }
+
+  // ---------- fixture library / add dialog ----------
+  async function loadIndex() { if (!ui.libIndex) ui.libIndex = (await window.api.fixtureIndex()).fixtures || []; return ui.libIndex; }
+  async function profileFromLibrary(entry) {
+    const key = (entry.s === 'Q' ? 'qlc:' : 'ofl:') + entry.p;
+    if (L().profiles[key]) return L().profiles[key];
+    const text = await window.api.fixtureRead(entry.p);
+    if (entry.s === 'Q') return F.parseQxf(text, key);
+    return F.parseOfl(JSON.parse(text), key, entry.m);
+  }
+  async function addFixturesDialog() {
+    const idx = await loadIndex();
+    const showProfiles = Object.values(L().profiles);
+    openModal(`<h2>Add fixtures</h2>
+      <div class="addfx">
+        <div class="addfx-left">
+          <div class="inline"><input id="afSearch" placeholder="Search manufacturer or model, e.g. “chauvet slimpar” or “robe spot”"><select id="afSrc" class="fixed" style="width:130px"><option value="">All sources</option><option value="show">In this show</option><option value="G">Generic</option><option value="Q">QLC+</option><option value="O">Open Fixture Library</option></select></div>
+          <div id="afList" class="aflist"></div>
+          <div class="btnrow"><button id="afImport">Import file (.qxf / OFL .json / .gdtf)…</button><button id="afCustom">New custom profile…</button></div>
+        </div>
+        <div class="addfx-right" id="afDetail"><div class="help">Choose a fixture type on the left.</div></div>
+      </div>
+      <div class="modal-actions"><button id="afClose">Close</button></div>`, (root) => {
+      const list = $('#afList', root), detail = $('#afDetail', root);
+      const items = [
+        ...showProfiles.map((p) => ({ kind: 'show', p, label: `${p.manufacturer} ${p.model}`, src: p.source, t: p.type })),
+        ...F.GENERIC.map((p) => ({ kind: 'G', p, label: `${p.manufacturer} ${p.model}`, src: 'Generic', t: p.type })),
+        ...idx.map((e) => ({ kind: e.s, e, label: `${e.m} ${e.n}`, src: e.s === 'Q' ? 'QLC+' : 'OFL', t: e.t }))
+      ];
+      let chosen = null;
+      const render = () => {
+        const q = $('#afSearch', root).value.toLowerCase().split(/\s+/).filter(Boolean);
+        const src = $('#afSrc', root).value;
+        const hits = items.filter((it) => (!src || it.kind === src) && q.every((w) => it.label.toLowerCase().includes(w) || (it.t || '').toLowerCase().includes(w))).slice(0, 300);
+        list.innerHTML = hits.map((it, i) => `<div class="afrow" data-i="${i}"><span>${esc(it.label)}</span><span class="afmeta">${esc(it.t || '')} · ${esc(it.src)}</span></div>`).join('') || '<div class="help" style="padding:10px">No matches. Try fewer words, import a file, or make a custom profile.</div>';
+        list.onclick = async (e) => {
+          const r = e.target.closest('.afrow'); if (!r) return;
+          list.querySelectorAll('.afrow').forEach((x) => x.classList.toggle('on', x === r));
+          const it = hits[Number(r.dataset.i)];
+          try { chosen = it.p || await profileFromLibrary(it.e); } catch (err) { detail.innerHTML = `<div class="help warnline">Couldn’t read that profile: ${esc(err.message)}</div>`; return; }
+          showDetail(chosen);
+        };
+      };
+      const showDetail = (prof) => {
+        const nextFid = Math.max(0, ...L().fixtures.map((f) => Number(f.fid) || 0)) + 1;
+        detail.innerHTML = `<h3>${esc(prof.manufacturer)} ${esc(prof.model)}</h3><div class="help">${esc(prof.type || '')} · ${esc(prof.source)} profile</div>
+          <div class="field"><label>Mode</label><select id="afMode">${prof.modes.map((m) => `<option>${esc(m.name)}</option>`).join('')}</select><div class="help" id="afModeInfo"></div></div>
+          <div class="row2"><div class="field"><label>How many</label><input id="afQty" type="number" value="1" min="1"></div><div class="field"><label>First fixture #</label><input id="afFid" type="number" value="${nextFid}"></div></div>
+          <div class="row2"><div class="field"><label>Universe</label><input id="afUni" type="number" value="1" min="1"></div><div class="field"><label>Start address</label><input id="afAddr" type="number" min="1" max="512"></div></div>
+          <div class="field"><label>Name</label><input id="afName" value="${esc(prof.model)}"></div>
+          <div class="check"><input type="checkbox" id="afGroup" checked><label for="afGroup">Also make a group of them</label></div>
+          <div class="btnrow"><button class="primary" id="afAdd">Add to patch</button></div>`;
+        const modeSel = $('#afMode', detail), info = $('#afModeInfo', detail), uni = $('#afUni', detail), addr = $('#afAddr', detail);
+        const upd = () => {
+          const m = prof.modes.find((x) => x.name === modeSel.value) || prof.modes[0];
+          info.textContent = `${m.footprint} channels: ` + m.channels.slice(0, 24).map((c) => c.name).join(', ') + (m.channels.length > 24 ? '…' : '');
+          const a = lighting.nextFreeAddress(Number(uni.value) || 1, m.footprint);
+          addr.value = a || '';
+        };
+        modeSel.onchange = upd; uni.onchange = upd; upd();
+        $('#afAdd', detail).onclick = () => {
+          const m = prof.modes.find((x) => x.name === modeSel.value) || prof.modes[0];
+          const qty = Math.max(1, Number($('#afQty', detail).value) || 1);
+          let a = Number(addr.value) || 1; const u = Number(uni.value) || 1;
+          let fid = Number($('#afFid', detail).value) || 1;
+          if (a + qty * m.footprint - 1 > 512 && !confirm('Those fixtures run past address 512 – add them anyway?')) return;
+          if (!F.GENERIC.includes(prof)) L().profiles[prof.key] = prof;
+          else L().profiles[prof.key] = JSON.parse(JSON.stringify(prof));
+          const ids = [];
+          const nm = $('#afName', detail).value || prof.model;
+          for (let i = 0; i < qty; i++) {
+            const f = { id: nid('f'), fid: fid++, name: qty > 1 ? `${nm} ${i + 1}` : nm, profile: prof.key, mode: m.name, universe: u, address: a, invertPan: false, invertTilt: false };
+            a += m.footprint;
+            L().fixtures.push(f); ids.push(f.id);
+          }
+          if ($('#afGroup', detail).checked) L().groups.push({ id: nid('g'), name: nm, fixtures: ids });
+          changed('patch'); ui.patchSel = ids; renderPatch();
+          log(`Patched ${qty} × ${prof.manufacturer} ${prof.model} (${m.name})`);
+          upd(); $('#afFid', detail).value = fid;
+        };
+      };
+      $('#afSearch', root).oninput = render; $('#afSrc', root).onchange = render;
+      $('#afClose', root).onclick = closeModal;
+      $('#afImport', root).onclick = async () => { const ps = await importProfiles(); if (ps && ps[0]) { chosen = ps[0]; showDetail(ps[0]); } };
+      $('#afCustom', root).onclick = () => profileEditor(null);
+      render(); $('#afSearch', root).focus();
+    });
+  }
+  async function importProfiles() {
+    const files = await window.api.fixtureImport();
+    const out = [];
+    for (const f of files) {
+      if (f.error) { alert(`${f.name}: ${f.error}`); continue; }
+      try {
+        const key = 'import:' + nid('');
+        const prof = f.kind === 'qxf' ? F.parseQxf(f.text, key) : f.kind === 'gdtf' ? F.parseGdtf(f.text, key) : F.parseOfl(JSON.parse(f.text), key, '');
+        if (!prof.modes.length) throw new Error('no DMX modes found');
+        prof.source = (f.kind === 'qxf' ? 'QLC+' : f.kind === 'gdtf' ? 'GDTF' : 'OFL') + ' (imported)';
+        L().profiles[key] = prof; out.push(prof);
+        log(`Imported ${prof.manufacturer} ${prof.model} (${prof.modes.length} modes)`);
+      } catch (err) { alert(`${f.name}: ${err.message}`); }
+    }
+    if (out.length) markDirty();
+    return out;
+  }
+
+  // ---------- custom profile editor ----------
+  function profileEditor(base, forFixture) {
+    const prof = base ? JSON.parse(JSON.stringify(base)) : { key: '', source: 'Custom', manufacturer: 'Custom', model: 'New fixture', type: 'Color Changer', panRange: 540, tiltRange: 270, modes: [{ name: 'Mode 1', channels: [F.finishChannel({ name: 'Dimmer', attr: 'dimmer', caps: [] })] }] };
+    prof.key = 'custom:' + nid(''); prof.source = 'Custom';
+    if (base) prof.model = base.model + ' (edited)';
+    let mi = 0;
+    const attrOpts = F.ALL_ATTRS.map((a) => `<option value="${a}">${esc(F.ATTR_LABEL[a])}</option>`).join('');
+    openModal(`<h2>${base ? 'Edit a copy of a profile' : 'New custom profile'}</h2>
+      <div class="row3"><div class="field"><label>Manufacturer</label><input id="peMan"></div><div class="field"><label>Model</label><input id="peModel"></div><div class="field"><label>Type</label><select id="peType">${['Color Changer', 'Moving Head', 'Dimmer', 'Scanner', 'Strobe', 'Hazer', 'Smoke', 'LED Bar', 'Effect', 'Other'].map((t) => `<option>${t}</option>`).join('')}</select></div></div>
+      <div class="row3"><div class="field"><label>Pan range (°)</label><input id="pePan" type="number"></div><div class="field"><label>Tilt range (°)</label><input id="peTilt" type="number"></div><div class="field"><label>Mode</label><div class="inline"><select id="peMode"></select><button id="peAddMode" class="fixed">+</button></div></div></div>
+      <div class="field"><label>Mode name</label><input id="peModeName"></div>
+      <table class="simple pe"><thead><tr><th>#</th><th>Channel name</th><th>Attribute</th><th>16-bit fine</th><th>Default</th><th>Ranges (from-to label #colour, one per line)</th><th></th></tr></thead><tbody id="peRows"></tbody></table>
+      <div class="btnrow"><button id="peAddCh">+ Channel</button></div>
+      <div class="help">Pick what each channel does. A “fine” channel is the low byte of the attribute above it (16-bit pan/tilt). Ranges label wheel slots and shutter states, e.g. <code>0-9 Open</code>, <code>10-19 Red #ff0000</code>, <code>20-250 Strobe slow to fast</code>.</div>
+      <div class="modal-actions"><button id="peCancel">Cancel</button><button class="primary" id="peSave">Save profile${forFixture ? ' and use it for this fixture' : ''}</button></div>`, (root) => {
+      $('#peMan', root).value = prof.manufacturer; $('#peModel', root).value = prof.model; $('#peType', root).value = prof.type || 'Other';
+      $('#pePan', root).value = prof.panRange || 540; $('#peTilt', root).value = prof.tiltRange || 270;
+      const rows = $('#peRows', root);
+      const modeSel = $('#peMode', root), modeName = $('#peModeName', root);
+      const renderModes = () => { modeSel.innerHTML = prof.modes.map((m, i) => `<option value="${i}">${esc(m.name)}</option>`).join(''); modeSel.value = String(mi); modeName.value = prof.modes[mi].name; };
+      const renderRows = () => {
+        const m = prof.modes[mi];
+        rows.innerHTML = '';
+        m.channels.forEach((c, i) => {
+          const tr = el(`<tr><td>${i + 1}</td><td><input class="pn"></td><td><select class="pa">${attrOpts}</select></td><td><input type="checkbox" class="pf"></td><td><input class="pd" type="number" min="0" max="255" style="width:64px"></td><td><textarea class="pr" rows="2"></textarea></td><td><button class="px">✕</button></td></tr>`);
+          tr.querySelector('.pn').value = c.name; tr.querySelector('.pa').value = c.attr; tr.querySelector('.pf').checked = !!c.fine; tr.querySelector('.pd').value = c.def ?? 0;
+          tr.querySelector('.pr').value = (c.caps || []).map((x) => `${x.min}-${x.max} ${x.label}${x.color ? ' ' + x.color : ''}`).join('\n');
+          tr.querySelector('.pn').oninput = (e) => { c.name = e.target.value; };
+          tr.querySelector('.pa').onchange = (e) => { c.attr = e.target.value; };
+          tr.querySelector('.pf').onchange = (e) => { c.fine = e.target.checked; };
+          tr.querySelector('.pd').oninput = (e) => { c.def = Number(e.target.value) || 0; };
+          tr.querySelector('.pr').oninput = (e) => {
+            c.caps = e.target.value.split('\n').map((line) => {
+              const mm = /^\s*(\d+)\s*-\s*(\d+)\s+(.*?)\s*(#[0-9a-f]{6})?\s*$/i.exec(line); if (!mm) return null;
+              const label = mm[3];
+              return { min: +mm[1], max: +mm[2], label, kind: /^open/i.test(label) ? 'open' : /^close/i.test(label) ? 'closed' : /strobe|pulse/i.test(label) ? 'strobe' : 'slot', ...(mm[4] ? { color: mm[4].toLowerCase() } : {}) };
+            }).filter(Boolean);
+          };
+          tr.querySelector('.px').onclick = () => { m.channels.splice(i, 1); renderRows(); };
+          rows.appendChild(tr);
+        });
+      };
+      modeSel.onchange = () => { mi = Number(modeSel.value); renderModes(); renderRows(); };
+      modeName.oninput = () => { prof.modes[mi].name = modeName.value; modeSel.options[mi].textContent = modeName.value; };
+      $('#peAddMode', root).onclick = () => { prof.modes.push({ name: 'Mode ' + (prof.modes.length + 1), channels: JSON.parse(JSON.stringify(prof.modes[mi].channels)) }); mi = prof.modes.length - 1; renderModes(); renderRows(); };
+      $('#peAddCh', root).onclick = () => { prof.modes[mi].channels.push({ name: 'Channel ' + (prof.modes[mi].channels.length + 1), attr: 'other', fine: false, def: 0, caps: [] }); renderRows(); };
+      $('#peCancel', root).onclick = closeModal;
+      $('#peSave', root).onclick = () => {
+        prof.manufacturer = $('#peMan', root).value; prof.model = $('#peModel', root).value; prof.type = $('#peType', root).value;
+        prof.panRange = Number($('#pePan', root).value) || 540; prof.tiltRange = Number($('#peTilt', root).value) || 270;
+        prof.modes.forEach((m) => { m.channels = F.linkFine(m.channels.map((c) => F.finishChannel({ name: c.name, attr: c.attr, fine: !!c.fine, def: c.def, caps: c.caps || [] }))); });
+        F.finishProfile(prof);
+        L().profiles[prof.key] = prof;
+        if (forFixture) { forFixture.profile = prof.key; if (!prof.modes.some((m) => m.name === forFixture.mode)) forFixture.mode = prof.modes[0].name; }
+        changed('patch'); closeModal(); renderPatch();
+        log(`Saved custom profile ${prof.manufacturer} ${prof.model}`);
+      };
+      renderModes(); renderRows();
+    });
+  }
+
+  // ---------- settings section ----------
+  async function settingsSection(root) {
+    const ifs = await window.api.dmxInterfaces();
+    const st = await window.api.dmxStatus();
+    const s = state.settings;
+    const box = el(`<div><h4>Lighting output (Art-Net / sACN)</h4>
+      <div class="check"><input type="checkbox" id="lsOn" ${s.dmxEnabled ? 'checked' : ''}><label for="lsOn"><b>Send DMX from this computer</b> – leave off until you’re connected to the lighting network${s.backupMode ? ' (backup mode is on, so nothing is sent anyway)' : ''}</label></div>
+      <div class="field"><label>Network interface (this computer)</label><select id="lsIf"><option value="">Automatic</option>${ifs.map((i) => `<option value="${esc(i.address)}" ${i.address === s.dmxIface ? 'selected' : ''}>${esc(i.name)} – ${esc(i.address)} (broadcast ${esc(i.broadcast)})</option>`).join('')}</select></div>
+      <div class="field"><label>Outputs for this show (one row per ShowCue universe)</label><div id="lsOuts"></div><button id="lsAdd">+ Add output</button></div>
+      <div class="help">Art-Net “Universe” is the 15-bit port-address (0 = Net 0, Sub-net 0, Universe 0). sACN uses multicast unless you give an IP. Status: ${st.enabled ? (st.blocked ? 'blocked (backup mode)' : `sending · ${st.packets} packets`) : 'off'}${st.errors ? ` · ${st.errors} errors (${esc(st.lastError)})` : ''}.</div></div>`);
+    root.appendChild(box);
+    const outs = $('#lsOuts', box);
+    const renderOuts = () => {
+      outs.innerHTML = '<div class="out-row out-head"><span>On</span><span>Universe</span><span>Protocol</span><span>Send to</span><span>IP (unicast)</span><span>Art-Net / sACN #</span><span></span></div>';
+      L().outputs.forEach((o, i) => {
+        const r = el(`<div class="out-row"><input type="checkbox"><input type="number" min="1" class="ou"><select class="op"><option value="artnet">Art-Net</option><option value="sacn">sACN</option></select><select class="od"></select><input class="oi" placeholder="e.g. 2.0.0.10"><input type="number" class="on" min="0"><button>✕</button></div>`);
+        const [en, u, p, d, ip, num, x] = r.children;
+        en.checked = o.enabled !== false; u.value = o.universe; p.value = o.protocol; ip.value = o.ip || '';
+        const fillDest = () => { d.innerHTML = o.protocol === 'sacn' ? '<option value="multicast">Multicast</option><option value="unicast">Unicast IP</option>' : '<option value="broadcast">Broadcast (subnet)</option><option value="limited">Broadcast 255.255.255.255</option><option value="unicast">Unicast IP</option>'; if (![...d.options].some((op) => op.value === o.dest)) o.dest = d.options[0].value; d.value = o.dest; num.value = o.protocol === 'sacn' ? o.sacnUniverse : o.artnet; };
+        fillDest();
+        const save = () => { markDirty(); window.api.dmxOutputs(L().outputs, null); };
+        en.onchange = () => { o.enabled = en.checked; save(); };
+        u.oninput = () => { o.universe = Number(u.value) || 1; save(); };
+        p.onchange = () => { o.protocol = p.value; fillDest(); save(); };
+        d.onchange = () => { o.dest = d.value; save(); };
+        ip.oninput = () => { o.ip = ip.value.trim(); save(); };
+        num.oninput = () => { if (o.protocol === 'sacn') o.sacnUniverse = Number(num.value) || 1; else o.artnet = Number(num.value) || 0; save(); };
+        x.onclick = () => { L().outputs.splice(i, 1); save(); renderOuts(); };
+        outs.appendChild(r);
+      });
+    };
+    renderOuts();
+    $('#lsAdd', box).onclick = () => { const n = Math.max(0, ...L().outputs.map((o) => Number(o.universe) || 0)) + 1; L().outputs.push({ id: nid('o'), universe: n, protocol: 'artnet', dest: 'broadcast', ip: '', artnet: n - 1, sacnUniverse: n, priority: 100, enabled: true }); markDirty(); window.api.dmxOutputs(L().outputs, null); renderOuts(); };
+    $('#lsOn', box).onchange = (e) => applySettings({ dmxEnabled: e.target.checked });
+    $('#lsIf', box).onchange = (e) => applySettings({ dmxIface: e.target.value });
+  }
+
+  // ---------- light cue inspector (called by app.js) ----------
+  function describeSpec(spec) {
+    const parts = [];
+    for (const [k, v] of Object.entries(spec || {})) {
+      if (k[0] === '@') { const p = lighting.palette(v.p); parts.push(`${KIND_LABEL[k.slice(1)] || k.slice(1)}: ${p ? p.name : '(deleted palette)'}`); }
+    }
+    if (spec && typeof spec.dimmer === 'number') parts.push(`I ${pct(spec.dimmer)}%`);
+    const feats = new Set(Object.keys(spec || {}).filter((k) => k[0] !== '@' && k !== 'dimmer').map((k) => F.ATTR_FEATURE[k] || 'other'));
+    for (const f of feats) parts.push(`${f} values`);
+    return parts.join(' · ');
+  }
+  function lightSummary(light) {
+    if (!light) return 'empty';
+    const g = Object.keys(light.groups || {}).length, f = Object.keys(light.fixtures || {}).length, fx = (light.fx || []).length;
+    const bits = [];
+    if (g) bits.push(`${g} group${g === 1 ? '' : 's'}`);
+    if (f) bits.push(`${f} fixture${f === 1 ? '' : 's'}`);
+    if (fx) bits.push(`${fx} FX`);
+    if (light.block) bits.push('block');
+    return (bits.join(', ') || 'empty') + ` · ${Number(light.fade) || 0}s`;
+  }
+  function inspectLight(ins, c) {
+    const lt = c.light = c.light || emptyLight();
+    lt.fades = lt.fades || {};
+    ins.appendChild(el('<h4>Light cue</h4>'));
+    const r = el('<div class="row2"></div>');
+    r.appendChild(field('Fade (s)', bindInput(lt, 'fade', { type: 'number', step: '0.1' })));
+    ins.appendChild(r);
+    const r2 = el('<div class="row2"></div>');
+    for (const k of ['intensity', 'colour', 'position', 'beam']) r2.appendChild(field(`${KIND_LABEL[k]} fade (blank = same)`, bindInput(lt.fades, k, { type: 'number', step: '0.1', allowBlank: true })));
+    ins.appendChild(r2);
+    ins.appendChild(bindInput(lt, 'block', { type: 'checkbox', label: 'Block – everything not in this cue goes to its default' }));
+    ins.appendChild(bindInput(lt, 'clearFx', { type: 'checkbox', label: 'Stop FX from earlier cues' }));
+    const list = el('<div class="lcontents"></div>');
+    const row = (label, spec, del) => { const d = el(`<div class="lrow"><span class="lname">${esc(label)}</span><span class="ldesc">${esc(describeSpec(spec))}</span></div>`); const x = btn('✕', del, 'ghost'); x.title = 'Remove from this cue'; d.appendChild(x); list.appendChild(d); };
+    for (const [gid, spec] of Object.entries(lt.groups || {})) { const g = lighting.group(gid); row(g ? `Group: ${g.name}` : 'Group (deleted)', spec, () => { delete lt.groups[gid]; markDirty(); renderInspector(); renderList(); }); }
+    for (const [fid, spec] of Object.entries(lt.fixtures || {})) { const f = lighting.fixture(fid); row(f ? `${f.fid} ${f.name || ''}` : 'Fixture (deleted)', spec, () => { delete lt.fixtures[fid]; markDirty(); renderInspector(); renderList(); }); }
+    (lt.fx || []).forEach((ref, i) => { const d = lighting.fxDef(ref); const tg = (ref.targets.groups || []).map((g) => (lighting.group(g) || {}).name).concat((ref.targets.fixtures || []).length ? [`${ref.targets.fixtures.length} fixtures`] : []).join(', '); const dv = el(`<div class="lrow"><span class="lname">FX: ${esc(d.name || '')}</span><span class="ldesc">${esc(tg)}${ref.stop ? ' · stop' : ''}</span></div>`); const x = btn('✕', () => { lt.fx.splice(i, 1); markDirty(); renderInspector(); renderList(); }, 'ghost'); dv.appendChild(x); list.appendChild(dv); });
+    if (!list.children.length) list.appendChild(el('<div class="help">Empty. Set a look in the Programmer, then use Update below (or Record there).</div>'));
+    ins.appendChild(list);
+    const b = el('<div class="btnrow wrap"></div>');
+    b.append(
+      btn('Load into programmer', () => { lighting.loadLightToProgrammer(lt); setTab('programmer'); log(`Loaded “${c.name}” into the programmer`); }),
+      btn('Update (merge programmer)', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } lighting.mergeLight(lt, lighting.progToLight(false)); markDirty(); renderInspector(); renderList(); log(`Updated “${c.name}”`); }),
+      btn('Replace with programmer', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } const d = lighting.progToLight(false); lt.groups = d.groups; lt.fixtures = d.fixtures; lt.fx = d.fx; markDirty(); renderInspector(); renderList(); log(`Replaced “${c.name}”`); })
+    );
+    ins.appendChild(b);
+  }
+
+  // ---------- keyboard on lighting tabs ----------
+  function handleKey(e) {
+    if (ui.tab !== 'programmer') return false;
+    const k = e.key.toLowerCase();
+    if (k === 'c' && !e.metaKey && !e.ctrlKey) { lighting.progClear(); log('Programmer cleared'); return true; }
+    if (k === 'l' && !e.metaKey && !e.ctrlKey) { lighting.locate(); return true; }
+    if (k === 'r' && !e.metaKey && !e.ctrlKey) { recordCueDialog(); return true; }
+    if (k === ']' ) { stepSel(1); return true; }
+    if (k === '[') { stepSel(-1); return true; }
+    return false;
+  }
+
+  // ---------- init ----------
+  let progTimer = null;
+  function init() {
+    for (const b of document.querySelectorAll('#tabs [data-tab]')) b.onclick = () => setTab(b.dataset.tab);
+    for (const b of document.querySelectorAll('#featTabs [data-feat]')) b.onclick = () => { ui.feat = b.dataset.feat; renderProgrammer(); };
+    plotCanvas = $('#plotCanvas'); plotCtx = plotCanvas.getContext('2d');
+    plotEvents(); patchEvents();
+    new ResizeObserver(requestPlot).observe(plotCanvas);
+    $('#progClear').onclick = () => { lighting.progClear(); log('Programmer cleared'); };
+    $('#progLocate').onclick = () => lighting.locate();
+    $('#progRecord').onclick = recordCueDialog;
+    $('#progRecPal').onclick = () => recordPaletteDialog(ui.feat === 'fx' || ui.feat === 'raw' ? 'all' : ui.feat);
+    $('#progBlind').onclick = () => { lighting.blind = !lighting.blind; renderSelBar(); log(lighting.blind ? 'Blind: programmer not output' : 'Programmer live'); };
+    $('#progBlackout').onclick = () => { lighting.blackout = !lighting.blackout; renderSelBar(); };
+    $('#plotArrange').onclick = () => { ui.arrange = !ui.arrange; renderSelBar(); };
+    $('#selPrev').onclick = () => stepSel(-1); $('#selNext').onclick = () => stepSel(1);
+    $('#selNone').onclick = () => lighting.select([]);
+    const gm = $('#progGM'); gm.oninput = () => { lighting.gm = Number(gm.value) / 100; $('#progGMv').textContent = gm.value + '%'; };
+    $('#palEditToggle').onclick = () => { ui.palEditMode = !ui.palEditMode; renderPalettes(); };
+    lighting.onChange((what) => {
+      if (what === 'selection' || what === 'programmer') {
+        clearTimeout(progTimer);
+        progTimer = setTimeout(() => {
+          if (ui.tab === 'programmer') {
+            // keep slider focus while dragging: only rebuild if not interacting with a range
+            const a = document.activeElement;
+            if (!(a && a.type === 'range' && a.closest('#featPanel')) && !(a && a.closest && a.closest('.xypad'))) renderProgrammer(); else { renderGroupBar(); renderSelBar(); }
+          }
+          if (ui.tab === 'palettes') { $('#palSel').textContent = selectionText(); }
+        }, what === 'selection' ? 0 : 120);
+        requestPlot();
+      }
+      if (what === 'palettes' && ui.tab === 'palettes') renderPalettes();
+      if (what === 'patch') { if (ui.tab === 'patch') renderPatch(); if (ui.tab === 'programmer') renderProgrammer(); }
+    });
+  }
+
+  window.LightUI = { init, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, get tab() { return ui.tab; } };
+})();

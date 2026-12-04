@@ -5,7 +5,7 @@
   const PEAK_RATE = 200;            // waveform buckets per second
   const RULER_H = 20, LANE_H = 17, LANES = 3;
   const WAVE_Y = RULER_H + LANE_H * LANES + 4;
-  const TYPE_COLOR = { osc: '#fbbf24', video: '#c084fc', audio: '#60a5fa', fade: '#34d399', stop: '#f87171', memo: '#9ca3af', group: '#94a3b8' };
+  const TYPE_COLOR = { light: '#38bdf8', osc: '#fbbf24', video: '#c084fc', audio: '#60a5fa', fade: '#34d399', stop: '#f87171', memo: '#9ca3af', group: '#94a3b8' };
   const peaksCache = new Map();
 
   const tl = {
@@ -449,6 +449,14 @@
       tl.ownerId = group.id; tl.model = m = buildModel();
     }
     const kids = group.children || [];
+    const prevAny = kids.filter((c) => c.type !== 'audio' && c.type !== 'video' && !c.atAudioEnd && (Number(c.preWait) || 0) <= t).sort((a, b) => (Number(a.preWait) || 0) - (Number(b.preWait) || 0)).pop();
+    if (!template && ((prevAny && prevAny.type === 'light') || (!kids.some((c) => c.type === 'osc') && lighting.L.fixtures.length))) {
+      const lc = makeCue('light', { name: 'New look', preWait: Math.max(0, Math.round(t * 100) / 100) });
+      if (prevAny && prevAny.light) lc.light.fade = prevAny.light.fade;
+      kids.push(lc); group.children = kids; sortChildren(group); state.collapsed.delete(group.id); markDirty(); select(lc.id, { fromTimeline: true });
+      log(`Added a light cue at ${fmtT(lc.preWait, true)} – set the look in the Programmer, then Update it`);
+      return;
+    }
     const oscs = kids.filter((c) => c.type === 'osc');
     const timeOf = (c) => (c.atAudioEnd ? 1e9 : Number(c.preWait) || 0);
     const prev = oscs.filter((c) => !c.atAudioEnd && timeOf(c) <= t).sort((a, b) => timeOf(a) - timeOf(b)).pop();

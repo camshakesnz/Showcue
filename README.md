@@ -1,6 +1,6 @@
 # ShowCue
 
-A simple cue player in the style of QLab. It plays audio, video and slide cues and fires lighting cues over OSC, with no licence needed. It runs on Mac and Windows.
+A cue player in the style of QLab with a built-in lighting controller. It plays audio, video and slide cues, sends OSC, and drives lights directly over Art-Net or sACN, with no licence needed. It runs on Mac and Windows.
 
 ## Install on a Mac
 
@@ -74,9 +74,64 @@ Select a song, a video or a timeline group, and the timeline under the cue list 
 | Drag the orange handles | Trim the start or end of the song |
 | Cmd/Ctrl + scroll, or − / + / Fit | Zoom |
 
-The playhead runs along the waveform, and each marker flashes as it fires. In Show mode the timeline follows whichever song is running, and markers can't be dragged. A plain song can be given lighting cues with **Add cues to this song…**, which turns it into a timeline group.
+The playhead runs along the waveform, and each marker flashes as it fires. In Show mode the timeline follows whichever song is running, and markers can't be dragged. A plain song can be given lighting cues with **Add cues to this song…**, which turns it into a timeline group. Light cues appear as blue markers. Double-clicking after a light cue adds another light cue there, which you then fill from the Programmer with **Update**.
 
 **Undo and redo** (Cmd+Z / Cmd+Shift+Z) work for every edit, including timeline drags.
+
+## Lighting
+
+ShowCue can run the lights itself over Art-Net or sACN: you patch fixtures, build looks in the Programmer, save palettes, and record light cues. Light cues go in the cue list, or inside a song's timeline group where they sit on the waveform like any other cue.
+
+### Patch
+- **Add fixtures…** searches the bundled libraries:
+  - [QLC+](https://github.com/mcallegari/qlcplus): about 1,780 fixtures, Apache 2.0.
+  - [Open Fixture Library](https://github.com/OpenLightingProject/open-fixture-library): about 650 fixtures, MIT.
+  - Generic dimmer, RGB, RGBW, RGBA, RGBWA+UV and hazer profiles.
+- Choose the mode, quantity, first fixture number, universe and address. The next free address is filled in for you.
+- **Import fixture file…** reads QLC+ `.qxf`, Open Fixture Library `.json` and GDTF `.gdtf` files.
+- **New custom profile…**, or **Edit a copy of this profile** on a patched fixture, opens the profile editor. For each channel you set its name, what it does, whether it's a 16-bit fine channel, its default value, and labelled ranges such as wheel slots and shutter states.
+- **Groups:** create them from the selection, add to them, remove from them and reorder them. A group's order is the order effects run across its fixtures.
+- **Per fixture:** invert pan or tilt.
+- The fixture list highlights address conflicts, and the DMX monitor shows every channel live.
+- Patched profiles are saved inside the show file, so the show opens anywhere.
+
+### Programmer
+- **Stage plot:** click or drag a box to select fixtures. Use **Arrange plot** to lay them out like the rig. Group buttons select whole groups, and ◀ ▶ (or `[` `]`) step through a group one fixture at a time.
+- **Intensity, Colour, Position, Beam and Raw tabs:**
+  - **Colour:** the colour picker and swatches convert automatically for RGB(W/A), CMY and colour-wheel fixtures.
+  - **Position:** a pan/tilt pad with fan.
+  - **Beam:** gobo, prism and shutter slots, and focus, zoom and frost.
+- **FX tab:** effects run on the selection in the order you selected it.
+- **Locate (L):** brings the selection to full, open white and centred.
+- **Clear (C):** empties the programmer.
+- **Blind:** edit without changing the stage.
+- **Grand master** and **Blackout** buttons.
+- **Record cue (R):** records a new cue after the selected cue, records into the current timeline at the cursor or playhead, or merges into or replaces the selected light cue.
+- **Record palette:** saves the programmer's values as a palette.
+
+Recording stores values by **group** whenever a whole group has the same values. Cues therefore follow you when you re-patch or change a group.
+
+### Palettes & FX
+- **Palette types:** Intensity, Colour, Position, Beam, plus Presets that hold every attribute. Cues **reference** palettes, so updating a palette updates every cue that uses it.
+- **Colour palettes** also keep a colour. A fixture that wasn't in the palette when it was recorded still gets that colour, converted for its type.
+- **FX:** intensity (pulse, wave, chase, sparkle, flash), position (circle, figure 8, pan/tilt sweep, ballyhoo, fan sweep), colour (rainbow, chase) and beam (zoom breathe). Each has rate (BPM), size, spread, wings and direction. Edit an FX here and every cue that uses it changes too.
+- To apply a tile to the selected fixtures, click it. To edit a tile, turn on **Edit** or Alt-click it.
+
+### Light cues
+- **Fade:** set one fade time for the cue, or separate times for intensity, colour, position and beam.
+- **Block:** everything not in the cue goes back to its default.
+- **Stop earlier FX:** stops effects still running from earlier cues.
+- Cues **track**: values stay until a later cue changes them.
+- **Rehearsing in a timeline:** when you jump or start part-way through, ShowCue replays every earlier light cue instantly, so the stage matches that point in the song.
+- **Load into programmer** brings a cue's contents back into the programmer to edit.
+
+### Output (Settings)
+- **Send DMX from this computer:** off by default. Turn it on once you're connected to the lighting network.
+- **Network interface:** choose which network connection to send from.
+- **Outputs:** add one row per universe:
+  - Art-Net: subnet broadcast, 255.255.255.255 or a unicast IP. The port-address 0 means Net 0, Sub-net 0, Universe 0.
+  - sACN: multicast or a unicast IP.
+- Backup mode never sends DMX, so two Macs can't fight over the rig.
 
 ## Companion (Generic OSC module, UDP to this Mac on port 53000)
 

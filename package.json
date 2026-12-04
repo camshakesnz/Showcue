@@ -1,8 +1,8 @@
 {
   "name": "showcue",
   "productName": "ShowCue",
-  "version": "1.1.0",
-  "description": "Simple cue player for audio, video, slides and OSC (lighting) cues.",
+  "version": "2.0.0",
+  "description": "Cue player and lighting controller: audio, video, slides, OSC and Art-Net/sACN lighting cues.",
   "main": "src/main.js",
   "author": "Shakes Co.",
   "license": "MIT",

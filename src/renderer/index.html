@@ -13,6 +13,7 @@
       <span id="pillBackup" class="pill warn hidden" title="Backup mode: this machine sends no OSC">BACKUP · NO OSC</span>
       <span id="pillAudio" class="pill" title="Audio output">Audio: default</span>
       <span id="pillVideo" class="pill" title="Video output">Video: closed</span>
+      <span id="pillDmx" class="pill" title="Lighting output">DMX: off</span>
       <span id="pillOscIn" class="pill" title="OSC input for Companion">OSC in: –</span>
       <span id="pillMissing" class="pill bad hidden" title="Media files that can't be found">0 missing</span>
     </div>
@@ -41,11 +42,20 @@
     </div>
   </section>
 
+  <nav id="tabs">
+    <button data-tab="cues" class="on">Cues</button>
+    <button data-tab="programmer">Programmer</button>
+    <button data-tab="palettes">Palettes &amp; FX</button>
+    <button data-tab="patch">Patch</button>
+  </nav>
+
+  <div id="tab-cues" class="tabpane">
   <section id="toolbar" class="edit-only">
     <span class="tb-label">Add:</span>
     <button data-add="audio">Audio</button>
     <button data-add="video">Video / Slide</button>
-    <button data-add="osc">OSC (Lighting)</button>
+    <button data-add="light">Light</button>
+    <button data-add="osc">OSC</button>
     <button data-add="group">Timeline Group</button>
     <button data-add="fade">Fade</button>
     <button data-add="stop">Stop</button>
@@ -102,10 +112,65 @@
     <div id="log" class="hidden"></div>
   </section>
 
+  </div><!-- /tab-cues -->
+
+  <div id="tab-programmer" class="tabpane hidden">
+    <div class="prog">
+      <div class="prog-left">
+        <div id="grpBar" class="grpbar"></div>
+        <div class="plot-wrap"><canvas id="plotCanvas"></canvas></div>
+        <div class="selbar">
+          <span id="selInfo" class="selinfo"></span>
+          <button id="selPrev" title="Previous fixture in the group ([)">◀</button>
+          <button id="selNext" title="Next fixture in the group (])">▶</button>
+          <button id="selNone">Deselect</button>
+          <button id="plotArrange" title="Drag fixtures to arrange the plot">Arrange plot</button>
+        </div>
+      </div>
+      <div class="prog-right">
+        <div id="featTabs" class="feattabs">
+          <button data-feat="intensity" class="on">Intensity</button><button data-feat="colour">Colour</button><button data-feat="position">Position</button><button data-feat="beam">Beam</button><button data-feat="fx">FX</button><button data-feat="raw">Raw</button>
+        </div>
+        <div id="featPanel" class="featpanel"></div>
+        <div class="recbar">
+          <button id="progRecord" class="primary" title="Record the programmer into a light cue (R)">● Record cue</button>
+          <button id="progRecPal" title="Record the programmer into a palette">Record palette</button>
+          <button id="progLocate" title="Selected fixtures to full, open white, centred (L)">Locate</button>
+          <button id="progClear" title="Clear the programmer (C)">Clear</button>
+          <button id="progBlind" title="Blind: edit without sending the programmer to the stage">Blind</button>
+          <span class="gm"><span>GM</span><input id="progGM" type="range" min="0" max="100" value="100"><span id="progGMv">100%</span></span>
+          <button id="progBlackout" title="Blackout everything">Blackout</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-palettes" class="tabpane hidden">
+    <div class="palbar"><span id="palSel" class="selinfo"></span><button id="palEditToggle" title="Edit mode: clicking a tile opens it for editing">Edit</button><span class="help">Click a tile to apply it to the selected fixtures. Alt-click to edit it.</span></div>
+    <div class="palwrap"><div id="palCols" class="palcols"></div><aside id="palEditor" class="paleditor"></aside></div>
+  </div>
+
+  <div id="tab-patch" class="tabpane hidden">
+    <div class="patchbar">
+      <button id="patchAdd" class="primary">Add fixtures…</button>
+      <button id="patchImport">Import fixture file…</button>
+      <button id="patchCustom">New custom profile…</button>
+      <button id="patchAll">Select all</button>
+      <span id="patchCount" class="help"></span>
+    </div>
+    <div class="patchwrap">
+      <div class="patchlist"><table class="ptable"><thead><tr><th>#</th><th>Name</th><th>Fixture type</th><th>Mode</th><th>Univ.Addr</th><th>Ch</th><th>Groups</th></tr></thead><tbody id="patchBody"></tbody></table></div>
+      <aside id="patchSide" class="patchside"></aside>
+    </div>
+  </div>
+
   <div id="modal" class="modal hidden"><div class="modal-box"><div id="modalBody"></div></div></div>
 
+  <script src="fixtures.js"></script>
+  <script src="lighting.js"></script>
   <script src="engine.js"></script>
   <script src="timeline.js"></script>
+  <script src="lightui.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

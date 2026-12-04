@@ -102,6 +102,7 @@ class AudioInstance extends Instance {
       if (Number.isFinite(el.duration)) this.duration = this.cue.playlist ? el.duration : (this.trimEnd || el.duration) - this.trimStart;
       if (this.paused) return;
       el.play().then(() => {
+        this.played = true;
         if (first && !offset && (Number(this.cue.fadeIn) || 0) > 0) this.fadeTo(this.level, Number(this.cue.fadeIn));
       }).catch((e) => { eng.log(`${this.label}: play failed (${e.message})`, 'err'); this.finish(); });
     };
@@ -208,7 +209,7 @@ class VideoInstance extends Instance {
     else this.pos = Math.max(0, Number(this.startOffset) || 0);
   }
   onEvent(ev) {
-    if (ev.type === 'started') { this.started = true; this.lastTimeAt = performance.now(); if (this.kind === 'video') this.duration = ev.duration; }
+    if (ev.type === 'started') { this.started = true; this.played = true; this.lastTimeAt = performance.now(); if (this.kind === 'video') this.duration = ev.duration; }
     else if (ev.type === 'time') { this.pos = ev.t; this.lastTimeAt = performance.now(); this.outPaused = !!ev.paused; }
     else if (ev.type === 'error') { this.engine.log(`${this.label}: ${ev.message}`, 'err'); this.finish(true); }
     else if (ev.type === 'ended') this.finish(true);
@@ -294,11 +295,12 @@ class GroupInstance extends Instance {
     if (T > 0) { this.tOffset = T; this.skipTo(T, this.chase !== false); }
     this.tick();
   }
-  fireChild(ch, offset) {
+  fireChild(ch, offset, opts) {
     this.fired.add(ch.id);
     this.firedAt.set(ch.id, performance.now());
     const inst = this.engine.spawn(ch, this);
     if (offset) inst.startOffset = offset;
+    if (opts && opts.snap) inst.snap = true;
     this.childInst.push(inst);
     inst.begin();
     return inst;
@@ -307,14 +309,21 @@ class GroupInstance extends Instance {
   // With chase, the last lighting cue before T fires now so the stage matches the song.
   skipTo(T, chase) {
     let last = null;
+    const skippedLight = [];
     for (const ch of this.children) {
       if (ch === (this.master && this.master.cue) || ch.atAudioEnd) continue;
       const t = Number(ch.preWait) || 0;
       if (t < T - 0.001) {
-        if (!this.fired.has(ch.id)) { this.fired.add(ch.id); if (ch.type === 'osc' && (!last || t >= (Number(last.preWait) || 0))) last = ch; }
+        if (ch.type === 'light') skippedLight.push(ch); // lights track: replay all of them, even ones already played
+        if (!this.fired.has(ch.id)) {
+          this.fired.add(ch.id);
+          if (ch.type === 'osc' && (!last || t >= (Number(last.preWait) || 0))) last = ch;
+        }
       } else { this.fired.delete(ch.id); this.firedAt.delete(ch.id); }
     }
     if (chase && last) { this.fired.delete(last.id); this.fireChild(last); }
+    // Light cues track, so replay every skipped one instantly, in time order, to rebuild the stage state.
+    if (chase) skippedLight.sort((a, b) => (Number(a.preWait) || 0) - (Number(b.preWait) || 0)).forEach((ch) => this.fireChild(ch, 0, { snap: true }));
   }
   seek(T, chase = true) {
     if (this.state !== 'running') return;
@@ -338,6 +347,8 @@ class GroupInstance extends Instance {
         const w = this.timeline.now();
         return w > 2 ? w + this.tOffset : 0;
       }
+      // the media failed before it ever played: run on the wall clock from the start point
+      if (!m.played) return this.timeline.now() + this.tOffset;
       if (this.masterEnd === null) this.masterEnd = { at: this.timeline.now(), t: Number.isFinite(m.duration) ? m.duration : m.position() };
       return this.masterEnd.t + (this.timeline.now() - this.masterEnd.at);
     }
@@ -375,6 +386,19 @@ function findMasterCue(groupCue, resolve) {
   return (groupCue.children || []).find((ch) => !ch.disabled && !ch.atAudioEnd && !(Number(ch.preWait) > 0) && (
     (ch.type === 'audio' && !ch.playlist && ch.file) ||
     (ch.type === 'video' && ch.file && kindOfFile(resolve ? resolve(ch.file) : ch.file) === 'video'))) || null;
+}
+
+// ---------------- Lighting ----------------
+class LightInstance extends Instance {
+  start() {
+    const lt = this.engine.host.lighting;
+    if (!lt) { this.finish(); return; }
+    this.kind = 'light';
+    this.duration = lt.fireCue(this.cue.light, { snap: !!this.snap });
+    if (!(this.duration > 0)) this.finish();
+  }
+  tick() { if (this.state === 'running' && this.clock.now() >= this.duration) this.finish(); }
+  stop() { this.finish(); } // stopping a light cue leaves the stage as it is
 }
 
 // ---------------- Fade / Stop / Memo ----------------
@@ -436,7 +460,7 @@ class Engine {
     } catch (e) { this.log('Could not switch audio device: ' + e.message, 'err'); return false; }
   }
   spawn(cue, parent) {
-    const T = { audio: AudioInstance, video: VideoInstance, osc: OscInstance, group: GroupInstance, fade: FadeInstance, stop: StopInstance }[cue.type] || Instance;
+    const T = { audio: AudioInstance, video: VideoInstance, osc: OscInstance, group: GroupInstance, fade: FadeInstance, stop: StopInstance, light: LightInstance }[cue.type] || Instance;
     const inst = new T(this, cue, parent);
     this.instances.push(inst);
     return inst;
