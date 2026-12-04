@@ -89,7 +89,59 @@
     ['groups', 'Fan over', { min: 0, max: 24, step: 1, unit: '0 = all', def: 0 }],
     ['blocks', 'Blocks', { min: 1, max: 12, step: 1, unit: '', def: 1 }]
   ];
-  function setFxOver(key, v) { if (v === null) delete ui.fxOver[key]; else ui.fxOver[key] = v; lighting.progFxSetOver(key, v); }
+  const POS_KEYS = [
+    ['panPct', 'Pan swing', { min: 0, max: 100, step: 1, unit: '%', def: 100 }],
+    ['tiltPct', 'Tilt swing', { min: 0, max: 100, step: 1, unit: '%', def: 100 }]
+  ];
+  function setFxOver(key, v) {
+    if (v === null) delete ui.fxOver[key]; else ui.fxOver[key] = Array.isArray(v) ? [...v] : v;
+    lighting.progFxSetOver(key, v);
+    const sw = $('.fxswing'); if (sw) sw.textContent = swingText();
+  }
+  // how far a running position FX actually moves a fixture, in degrees
+  function swingText() {
+    for (const [k, inst] of lighting.progFx) {
+      if (!inst.def || inst.def.kind !== 'position') continue;
+      const inf = lighting.info.get(k.split('|')[0]); if (!inf) continue;
+      const d = inst.def, size = Number(d.size), a = (Number.isFinite(size) ? size : 1) * 0.5;
+      const pr = (inf.profile && inf.profile.panRange) || 540, tr = (inf.profile && inf.profile.tiltRange) || 270;
+      const shape = { pan: [1, 0], tilt: [0, 1], oval: [1, 0.5], eight: [1, 0.5] }[d.path] || [1, 1];
+      const ratio = Number.isFinite(Number(d.tiltRatio)) && d.tiltRatio !== '' && d.tiltRatio !== undefined ? Number(d.tiltRatio) : 1;
+      const pc = (x) => (x === undefined || x === '' || !Number.isFinite(Number(x)) ? 1 : Number(x) / 100);
+      return `Swing on ${inf.fix.name || inf.fix.fid}: pan ±${Math.round(a * shape[0] * pc(d.panPct) * pr)}°, tilt ±${Math.round(a * shape[1] * ratio * pc(d.tiltPct) * tr)}° around where it's pointing`;
+    }
+    return '';
+  }
+  // A row of colour swatches: click one to change it, ✕ to remove, + to add from the palettes or any colour.
+  function colourChips(colours, onchange) {
+    const list = [...(colours || [])];
+    const box = el('<div class="cchips"></div>');
+    const draw = () => {
+      box.innerHTML = '';
+      list.forEach((hex, i) => {
+        const chip = el(`<span class="cchip" title="${esc(hex)} · click to change"><input type="color"><button class="cx" title="Remove">✕</button><span class="cnum">${i + 1}</span></span>`);
+        chip.style.background = hex;
+        const inp = chip.querySelector('input'); inp.value = /^#[0-9a-f]{6}$/i.test(hex) ? hex : '#ffffff';
+        inp.oninput = () => { list[i] = inp.value; chip.style.background = inp.value; chip.title = inp.value; onchange([...list]); };
+        chip.querySelector('.cx').onclick = (e) => { e.preventDefault(); e.stopPropagation(); list.splice(i, 1); draw(); onchange([...list]); };
+        box.appendChild(chip);
+      });
+      const add = btn('+ Colour', (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        const pals = L().palettes.filter((x) => x.kind === 'colour' && x.hex);
+        const push = (hex) => { list.push(hex); draw(); onchange([...list]); };
+        ContextMenu.show(r.left, r.bottom + 2, [
+          pals.length && { header: 'Colour palettes' },
+          ...pals.map((x) => ({ label: x.name, swatch: x.hex, action: () => push(x.hex) })),
+          { label: 'More colours', submenu: SWATCHES.map(([n, h]) => ({ label: n, swatch: h, action: () => push(h) })) },
+          { label: 'Pick any colour…', action: () => { push('#ffffff'); const inputs = box.querySelectorAll('.cchip input'); const last = inputs[inputs.length - 1]; if (last) last.click(); } }
+        ]);
+      }, 'mini');
+      box.appendChild(add);
+    };
+    draw();
+    return box;
+  }
   function fxOverrides(p) {
     const box = el('<div class="fxover"></div>');
     for (const [key, label, o] of FX_KEYS) {
@@ -109,6 +161,22 @@
         s.addButton(tap);
       }
       box.appendChild(s);
+    }
+    const kinds = new Set([...lighting.progFx.values()].map((i) => i.def && i.def.kind));
+    if (kinds.has('position')) {
+      for (const [key, label, o] of POS_KEYS) {
+        const cur = () => { for (const i of lighting.progFx.values()) if (i.def && i.def.kind === 'position') { const v = Number(i.def[key]); return Number.isFinite(v) && i.def[key] !== '' && i.def[key] !== undefined ? v : o.def; } return o.def; };
+        const s = numSlider(label, { ...o, value: ui.fxOver[key] ?? null, shown: cur(), reset: true, shownAfterReset: cur, onchange: (v) => setFxOver(key, v) });
+        s.dataset.fxkey = key; box.appendChild(s);
+      }
+      box.appendChild(el(`<div class="help fxswing">${esc(swingText())}</div>`));
+    }
+    if (kinds.has('colour')) {
+      const cur = () => { for (const i of lighting.progFx.values()) if (i.def && i.def.kind === 'colour') return i.def.colours || []; return []; };
+      const row = el('<div class="nslider"><div class="ns-top"><span class="ls-label">Colours (in order)</span><span class="ns-right"><button class="ns-reset" title="Back to the FX’s own colours">↺</button></span></div></div>');
+      row.appendChild(colourChips(ui.fxOver.colours || cur(), (list) => setFxOver('colours', list)));
+      row.querySelector('.ns-reset').onclick = () => { setFxOver('colours', null); rerenderFxControls(); };
+      row.dataset.fxkey = 'colours'; box.appendChild(row);
     }
     const dirNow = () => Number(ui.fxOver.dir ?? lighting.progFxValue('dir') ?? 1) || 1;
     const row = el('<div class="btnrow"></div>');
@@ -791,10 +859,11 @@
       if (fx.kind === 'beam') box.appendChild(field('Attribute', bindInput(fx, 'attr', { type: 'select', after: () => lighting.retuneFx(fx.id), options: ['zoom', 'focus', 'iris', 'frost', 'goborot', 'prismrot'].map((a) => [a, F.ATTR_LABEL[a]]) })));
       if (fx.kind === 'position') {
         box.appendChild(field('Path', bindInput(fx, 'path', { type: 'select', after: () => lighting.retuneFx(fx.id), options: [['circle', 'Circle'], ['oval', 'Oval'], ['eight', 'Figure 8'], ['square', 'Square'], ['triangle', 'Triangle'], ['diagonal', 'Diagonal sweep'], ['pan', 'Pan sweep'], ['tilt', 'Tilt sweep']] })));
-        box.appendChild(field('Tilt size relative to pan (1 = same)', bindInput(fx, 'tiltRatio', { type: 'number', step: '0.1', placeholder: '1', allowBlank: true, after: () => lighting.retuneFx(fx.id) }), 'Below 1 squashes the shape (a circle becomes an oval); 0 makes it pan only.'));
+        for (const [k, label, o] of POS_KEYS) box.appendChild(numSlider(label, { ...o, value: fx[k] ?? o.def, onchange: (v) => { fx[k] = v; markDirty(); lighting.retuneFx(fx.id); } }));
+        box.appendChild(el('<div class="help">Pan and tilt swing shrink the shape on each axis – e.g. tilt 40% keeps a circle from dipping into the audience. The shape moves around wherever the fixture is pointing. For a hard limit nothing can pass, set <b>Position limits</b> on the fixture in Patch.</div>'));
       }
       if (fx.kind === 'colour') {
-        box.appendChild(field('Colours (hex, comma separated)', (() => { const i = document.createElement('input'); i.value = (fx.colours || []).join(', '); i.oninput = () => { fx.colours = i.value.split(/[ ,]+/).filter((x) => F.hexToRgb(x)).map((x) => (x.startsWith('#') ? x : '#' + x)); markDirty(); lighting.retuneFx(fx.id); }; return i; })()));
+        box.appendChild(field('Colours, in order (click one to change it)', colourChips(fx.colours || [], (list) => { fx.colours = list; markDirty(); lighting.retuneFx(fx.id); renderPalettesSoon(); }), 'These are the FX’s own colours. To use different colours in one cue only, change them in the FX controls while it runs in the programmer – they’re recorded with the cue.'));
         box.appendChild(field('Between colours', bindInput(fx, 'colourMode', { type: 'select', after: () => lighting.retuneFx(fx.id), options: [['step', 'Snap'], ['fade', 'Fade']] })));
       }
       const setFx = (key) => (v) => { fx[key] = v; markDirty(); lighting.retuneFx(fx.id); };
@@ -992,6 +1061,39 @@
       if (p && sel.every((f) => f.profile === sel[0].profile)) {
         s1.appendChild(field('Mode (all selected)', (() => { const s = document.createElement('select'); p.modes.forEach((m) => { const o = document.createElement('option'); o.value = m.name; o.textContent = `${m.name} (${m.footprint} ch)`; s.appendChild(o); }); s.value = sel[0].mode; s.onchange = () => { sel.forEach((f) => { f.mode = s.value; }); changed('patch'); renderPatch(); }; return s; })()));
       }
+    }
+    const movers = sel.filter((f) => { const inf = lighting.info.get(f.id); return inf && (inf.params.pan || inf.params.tilt); });
+    if (movers.length) {
+      const inf0 = lighting.info.get(movers[0].id), prof0 = inf0.profile || {};
+      const lim0 = movers[0].limits || {};
+      const pr = prof0.panRange || 540, tr = prof0.tiltRange || 270;
+      const deg = (axis) => { const v = (lighting.last.get(movers[0].id) || {})[axis]; return v === undefined ? '?' : Math.round((v - 0.5) * (axis === 'pan' ? pr : tr)); };
+      const sec = el(`<div class="limits"><h4>Position limits${movers.length > 1 ? ` (${movers.length} moving lights)` : ''}</h4>
+        <div class="help">Degrees either side of centre. Cues, FX and the programmer can’t take the fixture past these – use them to keep beams out of the audience. Blank = no limit. Now: pan ${deg('pan')}°, tilt ${deg('tilt')}° (range ±${pr / 2}° / ±${tr / 2}°).</div></div>`);
+      const row = (axis, label) => {
+        const r = el(`<div class="limrow"><span>${label}</span><input type="number" step="1" placeholder="−${(axis === 'pan' ? pr : tr) / 2}"><span>to</span><input type="number" step="1" placeholder="${(axis === 'pan' ? pr : tr) / 2}"><span>°</span><button class="mini" title="Use where the fixture is pointing now as the lower limit">Low = now</button><button class="mini" title="Use where the fixture is pointing now as the upper limit">High = now</button></div>`);
+        const [a, b] = r.querySelectorAll('input');
+        const cur = lim0[axis] || [];
+        a.value = Number.isFinite(Number(cur[0])) && cur[0] !== '' && cur[0] !== null ? cur[0] : ''; b.value = Number.isFinite(Number(cur[1])) && cur[1] !== '' && cur[1] !== null ? cur[1] : '';
+        const save = () => {
+          for (const f of movers) {
+            f.limits = f.limits || {};
+            const va = a.value === '' ? null : Number(a.value), vb = b.value === '' ? null : Number(b.value);
+            if (va === null && vb === null) delete f.limits[axis]; else f.limits[axis] = [va, vb];
+            if (!Object.keys(f.limits).length) delete f.limits;
+          }
+          markDirty();
+        };
+        a.onchange = save; b.onchange = save;
+        const [lowB, highB] = r.querySelectorAll('button');
+        lowB.onclick = () => { const d = deg(axis); if (d !== '?') { a.value = d; save(); } };
+        highB.onclick = () => { const d = deg(axis); if (d !== '?') { b.value = d; save(); } };
+        sec.appendChild(r);
+      };
+      if (inf0.params.pan) row('pan', 'Pan');
+      if (inf0.params.tilt) row('tilt', 'Tilt');
+      sec.appendChild(btn('Clear limits', () => { for (const f of movers) delete f.limits; markDirty(); renderPatchSide(); }, 'ghost'));
+      s1.appendChild(sec);
     }
     if (sel.length) {
       const r2 = el('<div class="btnrow wrap"></div>');

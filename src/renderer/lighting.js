@@ -80,6 +80,22 @@
     if (groups > 0 && groups < steps) { i = i % groups; steps = groups; }
     return { idx: (d.dir || 1) < 0 ? steps - 1 - i : i, nEff: steps };
   }
+  // Position limits for a fixture, in degrees either side of centre: { pan: [from, to], tilt: [from, to] }
+  function limitRange(inf, axis) {
+    const lim = inf.fix.limits && inf.fix.limits[axis];
+    if (!lim || !inf.params[axis]) return null;
+    const range = (inf.profile && inf.profile[axis + 'Range']) || (axis === 'pan' ? 540 : 270);
+    const a = Number(lim[0]), b = Number(lim[1]);
+    if (!Number.isFinite(a) && !Number.isFinite(b)) return null;
+    const lo = Number.isFinite(a) ? 0.5 + a / range : 0, hi = Number.isFinite(b) ? 0.5 + b / range : 1;
+    return [Math.max(0, Math.min(lo, hi)), Math.min(1, Math.max(lo, hi))];
+  }
+  function limitPos(inf, v) {
+    for (const axis of ['pan', 'tilt']) {
+      const r = limitRange(inf, axis); if (!r) continue;
+      v[axis] = Math.min(r[1], Math.max(r[0], v[axis] ?? inf.def[axis] ?? 0.5));
+    }
+  }
   // Can this fixture take part in this kind of effect? (A circle only counts the movers in a mixed selection.)
   function fxCan(inf, def) {
     if (!inf || !def) return false;
@@ -570,6 +586,9 @@
         else if (d.path === 'tilt') dt = a * s;
         else dp = a * s;
         dt *= ratio;
+        // pan / tilt swing, as a % of the shape (100 = full size): keeps a big shape off the audience
+        const pc = (x) => { const n = Number(x); return x === undefined || x === '' || !Number.isFinite(n) ? 1 : Math.max(0, Math.min(200, n)) / 100; };
+        dp *= pc(d.panPct); dt *= pc(d.tiltPct);
         if (inf.params.pan) vals.pan = F.clamp01((vals.pan ?? 0.5) + dp);
         if (inf.params.tilt) vals.tilt = F.clamp01((vals.tilt ?? 0.5) + dt);
       } else if (d.kind === 'colour') {
@@ -601,6 +620,8 @@
         const spec = this.prog.get(fid);
         if (spec) Object.assign(vals, this.resolveSpec(fid, spec));
         for (const kind of ['intensity', 'position', 'colour', 'beam']) { const fx = this.progFx.get(fid + '|' + kind); if (fx) this.applyFx(fx, vals, inf, (t - fx.t0) / 1000); }
+        // position limits set in Patch: nothing (cue, FX or programmer) takes a fixture past them
+        if (inf.fix.limits) { limitPos(inf, vals); if (stageVals) limitPos(inf, stageVals); }
         // vals = what you're programming (shown on the plot); outVals = what goes to the rig
         const outVals = stageVals || vals;
         const dimPreview = F.clamp01(vals.dimmer || 0) * this.gm * (this.blackout ? 0 : 1);
@@ -633,5 +654,5 @@
     universes() { return [...new Set([...this.info.values()].map((i) => i.uni))].sort((a, b) => a - b); }
   }
 
-  window.LightingEngine = { Lighting, ensureLighting, emptyLight, defaultFx, nid, KIND_FEATURE, fanStep, fxCan };
+  window.LightingEngine = { Lighting, ensureLighting, emptyLight, defaultFx, nid, KIND_FEATURE, fanStep, fxCan, limitRange };
 })();

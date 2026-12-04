@@ -216,6 +216,7 @@ ShowCue can run the lights itself over Art-Net or sACN. You patch fixtures, buil
 - **Custom profiles:** **New custom profile…**, or **Edit a copy of this profile** on a patched fixture, opens the profile editor. For each channel you set its name, function, 16-bit fine channel, default value, and labelled ranges such as wheel slots and shutter states.
 - **Groups:** create them from the selection, add to them, remove from them and reorder them. A group's order is the order effects run across its fixtures.
 - **Per fixture:** invert pan or tilt, and mark it **Independent** (see below).
+- **Position limits:** for moving lights, set how far pan and tilt may go, in degrees either side of centre (**Low = now** / **High = now** take the fixture's current position). Cues, FX and the programmer can't take it past them, so beams stay out of the audience's faces. Select several movers to set them all at once.
 - **List or Grid:** **Grid** shows each universe as 512 channels with every fixture drawn where it's patched (number and name), coloured by fixture type. Channels patched twice show red. Click a fixture to select it; right-click an empty channel to move the selected fixtures there.
 - **Checks:** the fixture list highlights address conflicts, and a DMX monitor shows every channel live.
 - **Portability:** patched profiles are saved inside the show file, so the show opens on any machine.
@@ -268,8 +269,8 @@ Run it again after re-patching. It updates the palettes it made itself, and it n
 - **Per fixture type:** open a palette (turn on **Edit**, or Alt-click it), then click **Edit** next to a type under **Per fixture type**. Its fixtures load into the Programmer. Adjust them by eye, then click **Save for this fixture type** or **Save for selected fixtures only**. **Reset** goes back to the automatic conversion.
 - **FX:**
   - Intensity: pulse, wave, chase, sparkle, flash, flicker.
-  - Position paths: circle, oval, figure 8, square, triangle, diagonal sweep, pan sweep, tilt sweep, ballyhoo, fan sweep. Tilt size relative to pan squashes or stretches any shape.
-  - Colour: rainbow, chase.
+  - Position paths: circle, oval, figure 8, square, triangle, diagonal sweep, pan sweep, tilt sweep, ballyhoo, fan sweep. The shape moves around wherever the fixture is pointing (from the programmer, or the cue on stage), so position the lights first. **Pan swing** and **Tilt swing** (%) shrink each axis, and the FX controls show the actual swing in degrees, e.g. tilt 40% keeps a circle from dipping into the audience.
+  - Colour: rainbow, chase. The colours are swatches in the FX editor: click one to change it, ✕ to remove, **+ Colour** to add one from your colour palettes or any colour. To use different colours in one cue only, change them in the FX controls while the effect runs in the programmer; they're recorded with that cue and the FX itself stays as it was.
   - Beam: zoom breathe.
   - Each effect has speed (BPM), size, spread, wings and direction, set with sliders or typed numbers. Edit an FX in the library and every cue using it follows, live on stage.
 - **Fanning** works like MA and Onyx. Fixtures are taken in selection order, and only the ones the effect can move count: a circle on pars and movers spaces just the movers.
