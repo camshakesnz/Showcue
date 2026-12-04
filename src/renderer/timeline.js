@@ -419,6 +419,46 @@
     if (h) return;
     addCueAt(Math.max(0, snap(tOf(x) - m.offset, e)));
   }
+  // right-click: a marker's menu, or add / play / zoom at that point
+  function onContext(e) {
+    e.preventDefault(); e.stopPropagation();
+    const m = tl.model; if (!m) return;
+    const [x, y] = localXY(e);
+    const t = Math.max(0, snap(tOf(x) - m.offset, e));
+    const h = y >= RULER_H ? hitTest(x, y) : null;
+    const inst = liveInst(), now = instTime(inst);
+    const items = [];
+    if (h && h.kind === 'marker') {
+      const c = h.cue, timed = !c.atAudioEnd && !h.locked;
+      if (editable()) select(c.id, { fromTimeline: true });
+      const move = (to) => { c.preWait = Math.max(0, Math.round(to * 100) / 100); markDirty(); sortChildren(m.cue); renderList(); renderInspector(); requestDraw(); log(`Moved ${markerLabel(c)} to ${fmtT(c.preWait, true)}`); };
+      items.push({ header: `${markerLabel(c)}${c.atAudioEnd ? ' · song end' : ' · ' + fmtT(Number(c.preWait) || 0, true)}` });
+      items.push({ label: 'Fire now', action: () => { if (!controlBlocked('Fire')) { fireCue(c); log(`Fire ${markerLabel(c)}`, 'in'); } } });
+      if (editable() && timed) {
+        items.push('-');
+        items.push({ label: `Move here (${fmtT(t, true)})`, action: () => move(t) });
+        if (tl.cursor !== null) items.push({ label: `Move to cursor (${fmtT(tl.cursor, true)})`, action: () => move(tl.cursor) });
+        if (now !== null) items.push({ label: `Move to playhead (${fmtT(now, true)})`, action: () => move(now) });
+      }
+      if (editable() && !h.locked) {
+        items.push('-');
+        items.push({ label: 'Duplicate', action: () => duplicateCue() });
+        items.push({ label: 'Delete', danger: true, action: () => deleteCue() });
+      }
+    } else {
+      items.push({ header: fmtT(t, true) });
+      if (editable()) {
+        items.push({ label: 'Add cue here', shortcut: 'M', action: () => addCueAt(t) });
+        items.push({ label: 'Play from here', action: () => { setCursor(t); playFromCursor(); } });
+        items.push({ label: 'Put the cursor here', action: () => setCursor(t) });
+        items.push('-');
+      }
+      items.push({ label: 'Zoom in here', action: () => zoomAt(2, x) });
+      items.push({ label: 'Fit the whole song', action: fit });
+      items.push({ label: 'Hide timeline', action: () => toggle(false) });
+    }
+    ContextMenu.show(e.clientX, e.clientY, items);
+  }
   function onWheel(e) {
     if (!tl.model) return;
     e.preventDefault();
@@ -581,6 +621,7 @@
     window.addEventListener('mouseup', onUp);
     canvas.addEventListener('mouseleave', onLeave);
     canvas.addEventListener('dblclick', onDbl);
+    canvas.addEventListener('contextmenu', onContext);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     scrollEl.addEventListener('input', () => { tl.view.t0 = Number(scrollEl.value) / 1000; tl.followPausedUntil = performance.now() + 3000; requestDraw(); });
     document.getElementById('tlPlay').onclick = playFromCursor;

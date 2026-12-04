@@ -436,6 +436,10 @@ Formats that play: WAV, MP3, AAC/M4A, FLAC, Ogg/Opus; H.264, HEVC (on supported 
 - **Testing:** **Fire this cue now** in the inspector tests a single cue. On an OSC cue, **Send now** sends just that message.
 - **Show files:** show files (`.showcue`) are JSON. Media paths are stored relative to the show file, with the absolute path as a fallback, so you can move the folder between machines.
 - **Missing media:** **File › Find Missing Media in Folder…** searches a folder and relinks missing files by name.
+- **Right-click menus:** right-click a cue for fire / stop / standby, link or replace media, show its waveform, insert, cut / copy / paste, duplicate, colour, disable, move to another list and delete. The empty list area, list tabs, active cues, the log and the timeline have menus too. Timeline markers can be moved to the cursor or playhead, and empty timeline space can add a cue or play from that point. In Show mode the menu only offers fire, stop, standby and the waveform.
+- **Cut / copy / paste:** Cmd/Ctrl+X, C and V work on the selected cue (outside text boxes). Pasted cues get new IDs, and a number that's already in use is cleared. Media paths are kept absolute, so cues can be pasted into another show.
+- **Panel sizes:** drag the bars between the cue list and the timeline, active cues and log, and the inspector's left edge, to resize them. The side panels on the lighting tabs and the cue list columns resize the same way. Double-click a bar to reset it, or use **View › Reset Panel Sizes**. Sizes are kept on each computer.
+- **Log:** the **Log** button shows and hides the log. It never opens by itself; new warnings show as a red count on the button. Right-click the log to copy it, clear it or open the log files.
 
 ## Video hardware notes
 

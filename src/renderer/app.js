@@ -393,9 +393,18 @@ function log(msg, cls = '') {
   line.textContent = `${d.toTimeString().slice(0, 8)}  ${msg}`;
   el.prepend(line);
   while (el.childNodes.length > 400) el.lastChild.remove();
-  if (cls === 'err') { $('#log').classList.remove('hidden'); }
+  // The log never opens by itself (PANIC, Stop all etc. are logged too). Warnings while it's
+  // closed show as a count on the Log button; real hardware problems get the banner at the top.
+  if (cls === 'err' && !Layout.logOpen) { logUnseen++; const b = $('#logBadge'); if (b) { b.textContent = logUnseen > 99 ? '99+' : logUnseen; b.classList.remove('hidden'); } }
 }
-$('#logToggle').onclick = () => $('#log').classList.toggle('hidden');
+let logUnseen = 0;
+function clearLogBadge() { logUnseen = 0; const b = $('#logBadge'); if (b) b.classList.add('hidden'); }
+function logText() { return [...$('#log').childNodes].reverse().map((n) => n.textContent).join('\n'); }
+function copyText(t) { if (window.api.copyText) window.api.copyText(t); else navigator.clipboard.writeText(t).catch(() => {}); }
+$('#logToggle').onclick = () => Layout.setLogOpen(!Layout.logOpen);
+$('#logHide').onclick = () => Layout.setLogOpen(false);
+$('#logCopy').onclick = () => copyText(logText());
+$('#logClear').onclick = () => { $('#log').innerHTML = ''; clearLogBadge(); };
 
 // ---------------- formatting ----------------
 function fmt(sec, tenths) {
@@ -619,7 +628,7 @@ function renderActive() {
     const pct = Number.isFinite(dur) && dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
     const label = (i.parent ? (i.parent.number ? i.parent.number + ' › ' : '› ') : '') + (i.cue.name || '');
     const rem = Number.isFinite(dur) ? '-' + fmt(Math.max(0, dur - pos)) : '';
-    return `<div class="act k-${i.kind} ${i.state === 'prewait' ? 'prewait' : ''} ${i.paused ? 'paused' : ''}">
+    return `<div data-inst="${i.id}" class="act k-${i.kind} ${i.state === 'prewait' ? 'prewait' : ''} ${i.paused ? 'paused' : ''}">
       <div class="an">${esc(i.parent ? i.parent.cue.number : i.cue.number)}</div>
       <div class="aname">${esc(label)}${i.state === 'prewait' ? ' (pre-wait)' : ''}</div>
       <div class="bar"><div style="width:${pct}%"></div></div>
@@ -861,11 +870,11 @@ function moveCue(delta) {
   markDirty();
   select(sel.cue.id);
 }
-function deleteCue() {
+function deleteCue(opts = {}) {
   const sel = selected();
   if (!sel || state.mode === 'show') return;
   const n = sel.cue.type === 'group' ? ` and the ${(sel.cue.children || []).length} cues inside it` : '';
-  if (!confirm(`Delete cue ${sel.cue.number || ''} “${sel.cue.name}”${n}?`)) return;
+  if (!opts.noConfirm && !confirm(`Delete cue ${sel.cue.number || ''} “${sel.cue.name}”${n}?`)) return;
   sel.list.splice(sel.index, 1);
   const next = sel.list[Math.min(sel.index, sel.list.length - 1)] || sel.parent;
   markDirty();
@@ -909,6 +918,175 @@ wrap.addEventListener('drop', (e) => {
   }
   markDirty(); refreshMedia(); renderAll();
   MediaCheck.checkFiles(files, { prompt: true });
+});
+
+// ---------------- cut / copy / paste cues ----------------
+// Cues go on ShowCue's own clipboard (media paths made absolute, so they paste into another show too).
+let cueClip = null, lastClipOp = 0;
+function copyCue(cut) {
+  const sel = selected();
+  if (!sel || state.mode === 'show') return false;
+  const data = JSON.parse(JSON.stringify(sel.cue));
+  walk([data], (c) => { if (c.file) c.file = resolvePath(c.file); });
+  cueClip = { cue: data, fromGroup: !!sel.parent };
+  copyText([data, ...(data.children || [])].map((c) => `${c.number || ''}\t${c.name || ''}`).join('\n'));
+  if (cut) { deleteCue({ noConfirm: true }); log(`Cut ${data.number || ''} ${data.name}`); }
+  else log(`Copied ${data.number || ''} ${data.name}`);
+  return true;
+}
+function pasteCue() {
+  if (!cueClip || state.mode === 'show') return false;
+  const copy = JSON.parse(JSON.stringify(cueClip.cue));
+  const reid = (c) => { c.id = newId(); (c.children || []).forEach(reid); };
+  reid(copy);
+  const nums = new Set(allCues().map((c) => String(c.number || '')).filter(Boolean));
+  walk([copy], (c) => { if (c.number && nums.has(String(c.number))) c.number = ''; });
+  let sel = selected();
+  if (sel && sel.parent && copy.type === 'group') { state.selectedId = sel.parent.id; sel = selected(); } // groups can't go inside groups
+  if (sel && sel.parent) { // into a song's group: same time as the cue it's pasted after
+    copy.continueMode = 'none';
+    if (copy.type !== 'audio' && copy.type !== 'video') copy.preWait = Number(sel.cue.preWait) || 0;
+  } else if (cueClip.fromGroup) { copy.preWait = 0; delete copy.atAudioEnd; copy.continueMode = 'none'; }
+  insertCue(copy);
+  refreshMedia();
+  log(`Pasted ${copy.number || ''} ${copy.name}`);
+  return true;
+}
+const editingText = () => { const a = document.activeElement; return !!(a && a.closest && a.closest('input, textarea, select, [contenteditable]')) || !!String(window.getSelection() || '').trim(); };
+const cueClipboardActive = () => !modalOpen() && LightUI.tab === 'cues' && state.mode === 'edit' && !editingText();
+// Cmd/Ctrl+C, X, V reach us either as the Edit menu's clipboard events or as a key press, never both
+function clipOp(kind) {
+  const now = performance.now();
+  if (now - lastClipOp < 150) return true;
+  const ok = kind === 'paste' ? pasteCue() : copyCue(kind === 'cut');
+  if (ok) lastClipOp = now;
+  return ok;
+}
+for (const kind of ['copy', 'cut', 'paste']) document.addEventListener(kind, (e) => { if (cueClipboardActive() && clipOp(kind)) e.preventDefault(); });
+
+// ---------------- right-click menus ----------------
+const IS_MAC = navigator.platform.startsWith('Mac');
+const KEY = (k) => (IS_MAC ? '⌘' + k : 'Ctrl+' + k);
+const FINDER = IS_MAC ? 'Show in Finder' : 'Show in Explorer';
+const ADD_TYPES = [['audio', 'Audio'], ['video', 'Video / Slide'], ['light', 'Light'], ['osc', 'OSC'], ['group', 'Timeline Group'], ['fade', 'Fade'], ['stop', 'Stop'], ['memo', 'Memo']];
+const COLOR_NAMES = ['None', 'Red', 'Orange', 'Green', 'Blue', 'Purple', 'Pink', 'Grey'];
+function cueLabel(c) { return `${c.number ? c.number + ' · ' : ''}${c.name || TYPE_LABEL[c.type] || 'Cue'}`; }
+function hasWaveform(c) { return c.type === 'audio' || c.type === 'video' || (c.type === 'group' && (c.children || []).some((k) => k.type === 'audio' || k.type === 'video')); }
+function showOnTimeline(cue) { Timeline.toggle(true); Timeline.setOwner(cue.id); }
+
+function cueMenu(id) {
+  const f = findCue(id);
+  if (!f) return null;
+  const c = f.cue, top = !f.parent, edit = state.mode === 'edit';
+  const media = c.type === 'audio' || c.type === 'video';
+  const running = engine.isRunning(c.id);
+  const fadeS = Number(state.show.settings.panicFade) || 1.5;
+  const topCue = top ? c : f.parent;
+  const items = [{ header: (f.parent ? (f.parent.number || f.parent.name) + ' › ' : '') + cueLabel(c) }];
+  items.push({ label: 'Fire now', action: () => { if (!controlBlocked('Fire')) { fireCue(c); log(`Fire ${c.number || ''} ${c.name}`, 'in'); } } });
+  if (running) items.push({ label: 'Stop', action: () => { if (!controlBlocked('Stop')) stopCueUser(c.id, 0); } }, { label: `Fade out (${fadeS} s)`, action: () => { if (!controlBlocked('Stop')) stopCueUser(c.id, fadeS); } });
+  if (top) items.push({ label: 'Set as standby', action: () => { if (!controlBlocked('Standby')) setPlayhead(state.show.cues.indexOf(c)); } });
+  items.push('-');
+  if (media && edit) items.push({ label: c.file ? 'Replace media file…' : 'Link media file…', action: async () => {
+    if (c.playlist) { const d = await window.api.chooseFolder(); if (d) { c.file = d; markDirty(); refreshMedia(); renderAll(); } } else pickFile(c);
+  } });
+  if (media) items.push({ label: FINDER, disabled: !c.file || state.missing.has(c.id), action: () => window.api.showInFolder(resolvePath(c.file)) });
+  if (hasWaveform(topCue)) items.push({ label: 'Show waveform', action: () => showOnTimeline(topCue) });
+  if (edit && top && media) items.push({ label: 'Add lighting cues on the timeline…', action: () => { const g = wrapInGroup(c); if (g) showOnTimeline(g); } });
+  if (c.type === 'group') items.push({ label: state.collapsed.has(c.id) ? 'Expand' : 'Collapse', action: () => { state.collapsed.has(c.id) ? state.collapsed.delete(c.id) : state.collapsed.add(c.id); renderList(); } });
+  if (edit) {
+    items.push('-');
+    items.push({ label: 'Insert cue after', submenu: ADD_TYPES.map(([t, l]) => ({ label: l, action: () => { select(c.id, { movePlayhead: false }); addCue(t); } })) });
+    if (c.type === 'group') items.push({ label: 'Add cue inside', submenu: ADD_TYPES.filter(([t]) => t !== 'group').map(([t, l]) => ({ label: l, action: () => addCue(t, { intoGroup: c }) })) });
+    items.push('-');
+    items.push({ label: 'Cut', shortcut: KEY('X'), action: () => copyCue(true) });
+    items.push({ label: 'Copy', shortcut: KEY('C'), action: () => copyCue(false) });
+    items.push({ label: cueClip ? `Paste “${cueClip.cue.name || 'cue'}” after` : 'Paste', shortcut: KEY('V'), disabled: !cueClip, action: () => pasteCue() });
+    items.push({ label: 'Duplicate', shortcut: KEY('D'), action: () => duplicateCue() });
+    items.push('-');
+    items.push({ label: 'Rename…', action: () => { const n = $('#insName'); if (n) { n.focus(); n.select(); } } });
+    items.push({ label: 'Colour', submenu: COLORS.map((col, i) => ({ label: COLOR_NAMES[i] || col, swatch: col, checked: (c.color || '') === col, action: () => { c.color = col; markDirty(); renderList(); renderInspector(); } })) });
+    items.push({ label: 'Disabled (skip this cue)', checked: !!c.disabled, action: () => { c.disabled = !c.disabled; markDirty(); renderList(); renderInspector(); } });
+    if (top) items.push({ label: 'Button only (GO skips it)', checked: !!c.manualOnly, action: () => { c.manualOnly = !c.manualOnly; markDirty(); renderList(); renderInspector(); } });
+    if (top && state.show.lists.length > 1) items.push({ label: 'Move to cue list', submenu: state.show.lists.filter((l) => l !== activeList()).map((L) => ({ label: L.name, action: () => {
+      const g = findCue(c.id); if (!g) return;
+      g.list.splice(g.index, 1); L.cues.push(c); state.playhead = Math.min(state.playhead, state.show.cues.length);
+      markDirty(); log(`Moved ${c.number || c.name} to ${L.name}`); select(c.id);
+    } })) });
+    items.push('-');
+    items.push({ label: c.type === 'group' ? 'Delete group and its cues' : 'Delete', shortcut: KEY(IS_MAC ? '⌫' : 'Delete'), danger: true, action: () => deleteCue() });
+  }
+  return items;
+}
+function listAreaMenu() {
+  if (state.mode !== 'edit') return [{ label: 'Switch to edit mode', action: () => setMode('edit') }];
+  return [
+    { label: 'Add cue', submenu: ADD_TYPES.map(([t, l]) => ({ label: l, action: () => { state.selectedId = state.show.cues.length ? state.show.cues[state.show.cues.length - 1].id : null; addCue(t); } })) },
+    { label: cueClip ? `Paste “${cueClip.cue.name || 'cue'}”` : 'Paste', shortcut: KEY('V'), disabled: !cueClip, action: () => { state.selectedId = state.show.cues.length ? state.show.cues[state.show.cues.length - 1].id : null; pasteCue(); } },
+    '-',
+    { label: 'Find missing media…', action: () => relinkMedia() },
+    { label: 'Check & convert media…', action: () => MediaCheck.open() },
+    { label: 'New cue list', action: () => addList() }
+  ];
+}
+function listTabMenu(L) {
+  const edit = state.mode === 'edit';
+  return [
+    { header: L.name },
+    { label: 'Show this list', disabled: L === activeList(), action: () => switchList(L.id) },
+    { label: 'GO this list', disabled: !L.cues[playheadOf(L)], action: () => go({ listId: L.id }) },
+    edit && '-',
+    edit && { label: 'Rename…', action: () => renameList(L) },
+    edit && { label: 'New cue list', action: () => addList() },
+    edit && '-',
+    edit && { label: 'Delete list', danger: true, disabled: state.show.lists.length < 2, action: () => deleteList(L) }
+  ];
+}
+function activeMenu(instId) {
+  const inst = engine.instances.find((i) => i.id === instId);
+  if (!inst) return null;
+  const fadeS = Number(state.show.settings.panicFade) || 1.5;
+  return [
+    { header: (inst.parent ? (inst.parent.cue.number || '') + ' › ' : '') + cueLabel(inst.cue) },
+    { label: 'Stop', action: () => { if (!controlBlocked('Stop')) stopCueUser(inst.cue.id, 0); } },
+    { label: `Fade out (${fadeS} s)`, action: () => { if (!controlBlocked('Stop')) stopCueUser(inst.cue.id, fadeS); } },
+    '-',
+    { label: 'Select in cue list', action: () => select(inst.cue.id, { movePlayhead: false }) },
+    hasWaveform((inst.parent || inst).cue) && { label: 'Show waveform', action: () => showOnTimeline((inst.parent || inst).cue) }
+  ];
+}
+function logMenu() {
+  const sel = String(window.getSelection() || '').trim();
+  return [
+    sel && { label: 'Copy selection', action: () => copyText(sel) },
+    { label: 'Copy whole log', action: () => copyText(logText()) },
+    { label: 'Clear log', action: () => { $('#log').innerHTML = ''; clearLogBadge(); } },
+    '-',
+    { label: 'Show log files', action: () => window.api.showLogFolder() },
+    { label: 'Hide log', action: () => Layout.setLogOpen(false) }
+  ];
+}
+document.addEventListener('contextmenu', (e) => {
+  const t = e.target;
+  if (t.closest('input, textarea, select, [contenteditable]')) return; // the usual Cut / Copy / Paste menu
+  if (modalOpen()) { if (!String(window.getSelection() || '').trim()) e.preventDefault(); return; }
+  let items = null;
+  const row = t.closest('#cueBody tr[data-id]');
+  const tab = t.closest('#listTabs .ltab[data-list]');
+  const act = t.closest('#activeList .act[data-inst]');
+  const bar = t.closest('.splitter');
+  if (row) {
+    if (state.mode === 'edit') select(row.dataset.id);
+    else if (state.selectedId !== row.dataset.id) { const prev = state.selectedId; state.selectedId = row.dataset.id; updatePlayheadRows(state.playhead, prev); }
+    items = cueMenu(row.dataset.id);
+  } else if (t.closest('#listWrap')) items = listAreaMenu();
+  else if (tab) items = listTabMenu(listById(tab.dataset.list));
+  else if (act) items = activeMenu(act.dataset.inst);
+  else if (t.closest('#logPanel')) items = logMenu();
+  else if (t.closest('#active')) items = [{ label: Layout.logOpen ? 'Hide log' : 'Show log', action: () => Layout.setLogOpen(!Layout.logOpen) }];
+  else if (bar) items = [{ label: 'Reset this panel size', action: () => Layout.reset(bar.dataset.split) }, { label: 'Reset all panel sizes', action: () => Layout.resetAll() }];
+  if (items) { e.preventDefault(); ContextMenu.show(e.clientX, e.clientY, items); return; }
+  if (!String(window.getSelection() || '').trim()) e.preventDefault(); // no stray browser menu
 });
 
 // ---------------- inspector ----------------
@@ -973,7 +1151,8 @@ function renderInspector() {
     else r1.appendChild(field('Before song end (s)', bindInput(c, 'endOffset', { type: 'number', step: '0.1' })));
   } else r1.appendChild(field(inGroup ? 'Start at (s)' : 'Pre-wait (s)', bindInput(c, 'preWait', { type: 'number', step: '0.1' })));
   ins.appendChild(r1);
-  ins.appendChild(field('Name', bindInput(c, 'name')));
+  const nameIn = bindInput(c, 'name'); nameIn.id = 'insName';
+  ins.appendChild(field('Name', nameIn));
   if (inGroup && c.type !== 'audio') ins.appendChild(bindInput(c, 'atAudioEnd', { type: 'checkbox', label: 'Fire when the song ends (instead of at a time)', rerender: true }));
   if (inGroup) ins.appendChild(el('<div class="help">Times count from the start of this group’s song, following the audio itself (pause and trims included).</div>'));
 
@@ -1561,6 +1740,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { e.preventDefault(); state.mode === 'show' ? (controlBlocked('Standby') || setPlayhead(state.playhead + 1)) : moveSelection(1); return; }
   if (e.key === 'ArrowUp') { e.preventDefault(); state.mode === 'show' ? (controlBlocked('Standby') || setPlayhead(state.playhead - 1)) : moveSelection(-1); return; }
   if ((e.key === 'Backspace' || e.key === 'Delete') && mod) { e.preventDefault(); deleteCue(); return; }
+  if (mod && !e.shiftKey && !e.altKey && ['c', 'x', 'v'].includes(e.key.toLowerCase()) && cueClipboardActive()) { if (clipOp({ c: 'copy', x: 'cut', v: 'paste' }[e.key.toLowerCase()])) e.preventDefault(); return; }
   if (e.key.toLowerCase() === 'p' && !mod) { togglePauseAll(); return; }
 });
 
@@ -1594,6 +1774,7 @@ window.api.onMenu(async (cmd) => {
     case 'save-then-quit': if (await save(false)) window.api.quitAfterSave(); break;
     case 'relink': relinkMedia(); break;
     case 'duplicate': duplicateCue(); break;
+    case 'layout-reset': Layout.resetAll(); log('Panel sizes reset'); break;
     case 'toggle-mode': setMode(state.mode === 'show' ? 'edit' : 'show'); break;
     case 'settings': openSettings(); break;
     case 'open-output': for (const [i, o] of videoOutputs().entries()) if (o.enabled !== false) openOutput(i + 1); break;
@@ -1675,6 +1856,7 @@ window.api.onOscIn(({ address, args, from }) => {
   applyAudioMap();
   LightingEngine.ensureLighting(state.show);
   resetHistory();
+  Layout.init();
   Timeline.init();
   LightUI.init();
   lighting.rebuild();

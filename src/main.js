@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, protocol, screen, Menu, powerSaveBlocker, powerMonitor, session, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, screen, Menu, powerSaveBlocker, powerMonitor, session, shell, nativeImage, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -199,6 +199,14 @@ function createMainWindow() {
     rendererRestarts++;
     setTimeout(() => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.reload(); }, 300);
   });
+  // Text boxes and selected text get the usual Cut / Copy / Paste menu. Everything else that has a
+  // menu (cues, lists, timeline, log…) is handled in the window, which then cancels this one.
+  mainWin.webContents.on('context-menu', (e, p) => {
+    let tpl = null;
+    if (p.isEditable) tpl = [{ role: 'cut', enabled: p.editFlags.canCut }, { role: 'copy', enabled: p.editFlags.canCopy }, { role: 'paste', enabled: p.editFlags.canPaste }, { type: 'separator' }, { role: 'selectAll' }];
+    else if (p.selectionText && p.selectionText.trim()) tpl = [{ role: 'copy' }, { role: 'selectAll' }];
+    if (tpl) Menu.buildFromTemplate(tpl).popup({ window: mainWin });
+  });
   mainWin.webContents.on('unresponsive', () => logLine('MAIN WINDOW unresponsive'));
   mainWin.webContents.on('responsive', () => logLine('MAIN WINDOW responsive again'));
   // Reloading the page would stop the show, so Cmd+R / F5 are caught here.
@@ -377,7 +385,7 @@ function buildMenu() {
       { type: 'separator' },
       { label: 'Companion / OSC Commands…', click: send('help-osc') }
     ] },
-    { label: 'View', submenu: [{ label: 'Reload Window (stops the show)', click: () => { if (mainWin && dialog.showMessageBoxSync(mainWin, { type: 'warning', buttons: ['Cancel', 'Reload'], defaultId: 0, cancelId: 0, message: 'Reloading stops everything that is playing. Reload?' }) === 1) mainWin.webContents.reload(); } }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] }
+    { label: 'View', submenu: [{ label: 'Reload Window (stops the show)', click: () => { if (mainWin && dialog.showMessageBoxSync(mainWin, { type: 'warning', buttons: ['Cancel', 'Reload'], defaultId: 0, cancelId: 0, message: 'Reloading stops everything that is playing. Reload?' }) === 1) mainWin.webContents.reload(); } }, { role: 'toggleDevTools' }, { type: 'separator' }, { label: 'Reset Panel Sizes', click: send('layout-reset') }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -529,6 +537,8 @@ function registerIpc() {
     } catch (err) { return []; }
   });
   ipcMain.on('shell:show', (e, p) => { if (p) shell.showItemInFolder(p); });
+  ipcMain.on('shell:logs', () => shell.openPath(path.join(app.getPath('userData'), 'Logs')));
+  ipcMain.on('clipboard:write', (e, t) => clipboard.writeText(String(t || '')));
 
   ipcMain.handle('osc:send', (e, { host, port, address, args }) => {
     if (settings.backupMode) return { ok: false, blocked: true };
