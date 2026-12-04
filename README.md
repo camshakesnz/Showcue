@@ -69,7 +69,7 @@ Open **Show › Settings & Outputs** (Cmd/Ctrl+,). Some settings are saved in th
 | Setting | Saved in | What it does |
 |---|---|---|
 | Audio outputs | Names in the show, devices per machine | Named outputs mapped to an interface and channels. See [Audio outputs](#audio-outputs). |
-| Video screens | Machine | Up to 3 output windows, each with a name and a display. **Open** shows the window; **Identify** shows each screen's number and name. Open screens reopen at launch. |
+| Video screens | Machine | Up to 3 video outputs, each with a name and a display or Blackmagic DeckLink / UltraStudio output. **Open** starts it; **Identify** shows each screen's number and name. Open screens reopen at launch. |
 | OSC destinations | Show | Name, IP address and port of each device that OSC cues send to. |
 | OSC in | Machine | The port ShowCue listens on (default 53000). Settings shows this machine's IP address. |
 | Lighting output | Machine | Art-Net and sACN universes, the network interface, and the master DMX on/off switch. See [Lighting output](#lighting-output). |
@@ -410,10 +410,27 @@ Formats that play: WAV, MP3, AAC/M4A, FLAC, Ogg/Opus; H.264, HEVC (on supported 
 
 ## Video hardware notes
 
-Each video screen is a normal display output: HDMI, DisplayPort, USB-C, or a display adapter. For SDI, use a display-to-SDI converter.
+Each video screen is either a normal display output (HDMI, DisplayPort, USB-C or a display adapter) or a **Blackmagic DeckLink / UltraStudio** output.
 
-**Blackmagic DeckLink / UltraStudio** cards aren't supported directly. Current macOS versions of Desktop Video don't present a DeckLink as an extra display, so an app can't put a window on it. Blackmagic's *SDI ScanConverter* (Mac App Store) can send a window or display to a DeckLink in the meantime. Native output through the DeckLink SDK is a possible future addition.
+### DeckLink / UltraStudio output (SDI and HDMI)
+
+**Setting it up:**
+1. Install **Blackmagic Desktop Video 16.6 or newer**.
+2. In **Settings › Video / slide screens**, open a screen's display menu and choose the device from the *Blackmagic DeckLink / UltraStudio* list.
+3. Pick the video format the projector, LED processor or switcher expects, such as 1080p25 or 1080i50.
+4. Click **Open**. DeckLink screens reopen by themselves at launch when the device is connected.
+
+**How it works:**
+- **Rendering:** ShowCue draws that screen off-screen at the card's resolution and hands each new picture to the card.
+- **Timing:** the card plays out on its own clock and repeats the newest picture until there's a new one, so the output never stutters. A still uses almost no processing power, and video plays at the card's frame rate.
+- **Pixel format:** pictures go to the card as 8-bit RGB where it accepts that. Otherwise ShowCue converts them to 8-bit 4:2:2 YUV (Rec.709).
+- **What carries over:** everything else about the screen works as usual: tick boxes on video cues, Replace, fades, Identify, stop scopes and the pre-show check. The pre-show check also reports dropped or late frames on the card.
+- **Sound:** a video's sound still goes to the audio output chosen on the cue. Sound isn't embedded in the SDI/HDMI signal yet.
+- **Multi-output cards:** each output of a card such as a DeckLink Duo or Quad appears as its own device, so several screens can use one card.
+- **If it's unavailable:** if DeckLink support couldn't be built into your copy of ShowCue, or Desktop Video isn't installed, Settings says so and everything else works as normal.
+
+The DeckLink support is a small native add-on in `native/decklink` (see its README). Building from source needs the platform's C++ tools: the Xcode command-line tools on Mac, or Visual Studio Build Tools on Windows. Without them the install skips the add-on.
 
 ## Licences
 
-ShowCue is MIT licensed. The bundled fixture libraries keep their own licences, which are in `src/fixtures/`: QLC+ (Apache 2.0) and Open Fixture Library (MIT). The media converter runs a separate ffmpeg program from [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static), which is GPL-licensed. Its source is available from [ffmpeg.org](https://ffmpeg.org).
+ShowCue is MIT licensed. The bundled fixture libraries keep their own licences, which are in `src/fixtures/`: QLC+ (Apache 2.0) and Open Fixture Library (MIT). The DeckLink add-on includes the Blackmagic DeckLink SDK 16.6 `include` files, unmodified, under the licence at the top of each file (© Blackmagic Design). The media converter runs a separate ffmpeg program from [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static), which is GPL-licensed. Its source is available from [ffmpeg.org](https://ffmpeg.org).

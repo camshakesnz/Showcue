@@ -11,7 +11,8 @@
     "dist:mac": "electron-builder --mac --arm64 --x64",
     "dist:win": "electron-builder --win --x64",
     "dist:mac-arm": "electron-builder --mac --arm64",
-    "dist:mac-intel": "electron-builder --mac --x64"
+    "dist:mac-intel": "electron-builder --mac --x64",
+    "rebuild-decklink": "cd node_modules/showcue-decklink && node-gyp rebuild"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -22,7 +23,8 @@
     "productName": "ShowCue",
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "!native/**"
     ],
     "afterSign": "scripts/adhoc-sign.js",
     "fileAssociations": [
@@ -36,7 +38,10 @@
       "category": "public.app-category.music",
       "target": [
         "dmg"
-      ]
+      ],
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist"
     },
     "win": {
       "target": [
@@ -46,9 +51,13 @@
     },
     "asarUnpack": [
       "node_modules/ffmpeg-static/**"
-    ]
+    ],
+    "npmRebuild": false
   },
   "dependencies": {
     "ffmpeg-static": "^5.3.0"
+  },
+  "optionalDependencies": {
+    "showcue-decklink": "file:native/decklink"
   }
 }

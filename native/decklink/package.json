@@ -1,0 +1,14 @@
+{
+  "name": "showcue-decklink",
+  "version": "1.0.0",
+  "description": "Blackmagic DeckLink video output for ShowCue (Node-API addon)",
+  "main": "index.js",
+  "license": "MIT",
+  "gypfile": true,
+  "scripts": {
+    "install": "node-gyp rebuild"
+  },
+  "dependencies": {
+    "node-addon-api": "^8.0.0"
+  }
+}

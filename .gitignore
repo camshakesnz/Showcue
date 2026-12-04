@@ -3,3 +3,5 @@ dist/
 .DS_Store
 *.showcue.bak
 ShowCue Backups/
+native/decklink/build/
+native/decklink/node_modules/

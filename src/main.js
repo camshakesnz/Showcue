@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, protocol, screen, Menu, powerSaveBlocker, powerMonitor, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, screen, Menu, powerSaveBlocker, powerMonitor, session, shell, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -12,6 +12,7 @@ const showfiles = require('./showfiles');
 const media = require('./media');
 const { AppLog } = require('./applog');
 const { Link } = require('./link');
+const decklink = require('./decklink');
 const { execFile } = require('child_process');
 const dmx = new DmxOutput();
 
@@ -179,6 +180,8 @@ function createMainWindow() {
         await new Promise((r) => setTimeout(r, 2500));
         fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'main.png'), (await mainWin.webContents.capturePage()).toPNG());
         if (btnWin) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, 'buttons.png'), (await btnWin.webContents.capturePage()).toPNG());
+        const ad = decklink._addon();
+        if (process.env.SHOWCUE_DECKLINK_MOCK && ad) for (let h = 1; h < 10; h++) { const o = ad._last(h); if (o && o.last) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, `decklink${h}.png`), nativeImage.createFromBitmap(o.last, { width: o.w, height: o.h }).toPNG()); }
         for (const [n, w] of outWins) fs.writeFileSync(path.join(process.env.SHOWCUE_SNAPSHOT, `output${n}.png`), (await w.webContents.capturePage()).toPNG());
       } catch (e) { console.log('snapshot failed', e); }
       app.exit(0);
@@ -221,8 +224,31 @@ function findDisplay(id) {
   return all.find((d) => String(d.id) === String(id)) || null;
 }
 
-function openOutput(screenNo, displayId) {
+function openDeckLinkOutput(screenNo, cfg) {
+  const old = outWins.get(screenNo);
+  if (old) { old.removeAllListeners('closed'); old.close(); outWins.delete(screenNo); }
+  decklink.closeScreen(screenNo);
+  let res;
+  try {
+    res = decklink.openScreen(screenNo, cfg, {
+      preload: path.join(__dirname, 'preload.js'),
+      url: `${SCHEME}://local/ui/output.html?screen=${screenNo}&decklink=1`,
+      log: logLine,
+      onClosed: () => { if (outWins.get(screenNo) === res.win) outWins.delete(screenNo); if (mainWin) mainWin.webContents.send('output:closed', screenNo); }
+    });
+  } catch (err) {
+    logLine(`DeckLink screen ${screenNo} failed: ${err.message}`);
+    return { screen: screenNo, error: String(err.message || err) };
+  }
+  outWins.set(screenNo, res.win);
+  const i = res.info;
+  return { screen: screenNo, id: 'decklink', decklink: true, label: `${cfg.name || 'DeckLink'} – ${cfg.modeName || cfg.mode} (${i.width}×${i.height}, ${i.pixelFormat})`, primary: false };
+}
+
+function openOutput(screenNo, displayId, dl) {
   screenNo = Number(screenNo) || 1;
+  if (dl && dl.id && dl.mode) return openDeckLinkOutput(screenNo, dl);
+  decklink.closeScreen(screenNo);
   const prim = screen.getPrimaryDisplay();
   const others = screen.getAllDisplays().filter((x) => x.id !== prim.id);
   const d = findDisplay(displayId) || others[screenNo - 1] || others[0] || prim;
@@ -494,7 +520,9 @@ function registerIpc() {
     const prim = screen.getPrimaryDisplay().id;
     return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: `${d.label || 'Display ' + (i + 1)} – ${d.bounds.width}×${d.bounds.height}${d.id === prim ? ' (main screen)' : ''}`, primary: d.id === prim }));
   });
-  ipcMain.handle('output:open', (e, { screen: n, displayId }) => openOutput(n, displayId));
+  ipcMain.handle('output:open', (e, { screen: n, displayId, decklink: dl }) => openOutput(n, displayId, dl));
+  ipcMain.handle('decklink:info', () => decklink.info());
+  ipcMain.handle('decklink:status', () => decklink.status());
   ipcMain.handle('output:close', (e, n) => { const w = outWins.get(Number(n) || 1); if (w) w.close(); return true; });
   ipcMain.handle('output:open-list', () => [...outWins.keys()]);
   // 'play' goes only to the screens the cue asks for; every other command goes to all screens
@@ -558,6 +586,6 @@ else {
     screen.on('display-removed', () => mainWin && mainWin.webContents.send('displays:changed'));
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', () => { logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); });
+  app.on('will-quit', () => { decklink.closeAll(); logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); });
   app.on('child-process-gone', (e, d) => logLine(`process gone: ${d.type} ${d.reason}`));
 }

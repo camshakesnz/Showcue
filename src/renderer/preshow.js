@@ -47,10 +47,24 @@ const Preshow = {
     const open = await window.api.openOutputs();
     const screensUsed = new Set();
     used('video').forEach((c) => (c.screens || [1]).forEach((n) => screensUsed.add(n)));
+    const dli = await window.api.decklinkInfo();
+    const dls = await window.api.decklinkStatus();
     videoOutputs().forEach((o, i) => {
       const n = i + 1;
       o = { ...o, name: o.name && o.name !== `Screen ${n}` ? o.name : 'video' };
       if (!screensUsed.has(n) && o.enabled === false) return;
+      if (o.decklink) {
+        const used = screensUsed.has(n);
+        const dev = dli.available && dli.devices.find((d) => d.id === o.decklink.id);
+        const st = dls[n];
+        if (o.enabled === false) add(used ? 'bad' : 'info', `Screen ${n} (${o.name}) is a DeckLink output but switched off`, '', { label: 'Settings', fn: openSettings });
+        else if (!dli.available) add(used ? 'bad' : 'warn', `Screen ${n} (${o.name}): DeckLink not available`, dli.reason);
+        else if (!dev) add(used ? 'bad' : 'warn', `Screen ${n} (${o.name}): ${o.decklink.name || 'DeckLink device'} isn’t connected`, 'Check the Thunderbolt/PCIe connection and Blackmagic Desktop Video Setup.');
+        else if (!open.includes(n) || !st) add(used ? 'warn' : 'info', `Screen ${n} (${o.name}) isn’t open`, `${dev.name} – ${o.decklink.modeName || o.decklink.mode}`, { label: 'Open', fn: () => openOutput(n) });
+        else if (st.dropped > 0 || st.late > 0) add('warn', `Screen ${n} (${o.name}): ${st.dropped} dropped / ${st.late} late frames on the DeckLink`, 'The computer may be struggling – close other apps, or pick a lower frame rate.');
+        else add('ok', `Screen ${n} (${o.name}) running on ${dev.name}`, `${o.decklink.modeName || o.decklink.mode} · ${st.pixelFormat} · ${st.frames} frames out`);
+        return;
+      }
       const d = o.displayId && displays.find((x) => String(x.id) === String(o.displayId));
       if (screensUsed.has(n) && o.enabled === false) add('bad', `Screen ${n} (${o.name}) is used by cues but switched off`, '', { label: 'Settings', fn: openSettings });
       else if (!d || d.primary) add(screensUsed.has(n) ? 'bad' : 'warn', `Screen ${n} (${o.name}): ${o.displayId ? 'its display isn’t connected' : 'no display chosen'}`, 'Video would open as a window on the main screen.', { label: 'Settings', fn: openSettings });

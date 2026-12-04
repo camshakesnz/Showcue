@@ -258,6 +258,9 @@ table.pe textarea { min-height: 30px; width: 260px; }
 
 .screen-row { display: grid; grid-template-columns: 22px 18px 1fr 1.6fr auto auto auto; gap: 6px; align-items: center; margin-bottom: 5px; }
 .screen-row .snum { font-weight: 700; color: var(--dim); }
+.sdwrap { display: flex; gap: 4px; min-width: 0; }
+.sdwrap .sdisp { flex: 1; min-width: 0; }
+.sdwrap .smode { width: 120px; }
 .screens-pick { display: flex; flex-direction: column; gap: 4px; }
 .screens-pick label { display: flex; gap: 6px; align-items: center; color: var(--text); font-size: 12px; }
 .screens-pick label.off { color: var(--dim); }

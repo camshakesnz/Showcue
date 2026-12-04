@@ -6,6 +6,7 @@ on:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -13,13 +14,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
+      # Windows: the DeckLink addon needs MIDL from the Visual Studio developer tools on PATH
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
       - run: npm install
-      # each Mac build carries the ffmpeg for its own chip
+      - name: DeckLink addon built?
+        shell: bash
+        run: node -e "try{console.log('DeckLink addon OK', require('showcue-decklink').info())}catch(e){console.log('::warning::DeckLink addon not built – this build will have no DeckLink output:', e.message)}"
+      # Apple Silicon build: arm64 addon + arm64 ffmpeg
       - run: npm run dist:mac-arm
         if: runner.os == 'macOS'
+      # Intel build: rebuild the addon and fetch ffmpeg for x64
       - run: |
           rm -rf node_modules/ffmpeg-static
           npm_config_arch=x64 npm install ffmpeg-static --no-save
+          (cd node_modules/showcue-decklink && npx node-gyp rebuild --arch=x64) || echo "::warning::x64 DeckLink addon failed"
           npm run dist:mac-intel
         if: runner.os == 'macOS'
       - run: npm run dist:win

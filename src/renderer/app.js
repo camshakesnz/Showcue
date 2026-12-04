@@ -319,11 +319,12 @@ async function ensureOutput(screens = [1]) {
 async function openOutput(n = 1) {
   const cfg = videoOutputs()[n - 1] || {};
   const ready = new Promise((res) => { outputWaiters.set(n, res); setTimeout(res, 3000); });
-  const r = await window.api.openOutput(n, cfg.displayId);
+  const r = await window.api.openOutput(n, cfg.displayId, cfg.decklink || null);
+  if (r && r.error) { outputWaiters.delete(n); log(`Screen ${n} (${cfg.name || 'output'}): ${r.error}`, 'err'); state.outputsOpen = await window.api.openOutputs(); renderPills(); return; }
   await ready;
   window.api.outputCmd({ op: 'sink', sinkId: state.settings.audioDeviceId });
   state.outputsOpen = await window.api.openOutputs();
-  log(`Screen ${n} (${cfg.name || 'output'}) open on ${r.label}${r.primary ? ' – as a window on the main screen (that display isn’t connected)' : ''}`);
+  log(`Screen ${n} (${cfg.name || 'output'}) open on ${r.decklink ? 'DeckLink ' : ''}${r.label}${r.primary ? ' – as a window on the main screen (that display isn’t connected)' : ''}`);
   renderPills();
 }
 window.api.onOutputEvent((ev) => { if (ev.type === 'ready') { const w = outputWaiters.get(ev.screen || 1); if (w) { w(); outputWaiters.delete(ev.screen || 1); } } });
@@ -1159,6 +1160,7 @@ function buttonSub(b) {
 }
 let lastButtonsJson = '';
 function pushButtons(force) {
+  if (!state.show) return;
   const B = showButtons();
   const data = { title: state.show.title, cols: B.cols, onTop: state.settings.buttonsOnTop !== false,
     items: B.items.map((b) => ({ label: b.label, color: b.color, sub: buttonSub(b) })),
@@ -1234,6 +1236,7 @@ async function openSettings() {
   let devices = [];
   try { devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput'); } catch (e) {}
   const displays = await window.api.listDisplays();
+  const dli = await window.api.decklinkInfo();
   const s = state.settings;
   const sh = state.show.settings;
   const ips = info.ips.map((i) => `<code>${esc(i.address)}</code> (${esc(i.name)})`).join(', ') || 'no network';
@@ -1242,7 +1245,8 @@ async function openSettings() {
     <h4>This computer</h4>
     <div class="field"><label>Audio outputs (names belong to the show; the device and channels are set on each computer)</label><div id="setAudioOuts"></div><button id="setAudioAdd">+ Add output</button>
     <div class="help">Each audio or video cue picks one of these. E.g. <i>Main</i> → TF USB 1–2, <i>Video sound</i> → 3–4, <i>MC sting</i> → 5 (mono). Channel pairs beyond 1–2 need a multichannel interface.</div></div>
-    <div class="field"><label>Video / slide screens (video cues choose which of these they go to)</label><div id="setScreens"></div></div>
+    <div class="field"><label>Video / slide screens (video cues choose which of these they go to)</label><div id="setScreens"></div>
+      <div class="help">A screen can be a display (HDMI, DisplayPort, USB-C) or a Blackmagic DeckLink / UltraStudio output (SDI/HDMI) – choose the video format the projector or switcher expects. ${dli.available ? `Desktop Video ${esc(dli.version || '')} · ${dli.devices.length} DeckLink output${dli.devices.length === 1 ? '' : 's'} found.${dli.warning ? ' ' + esc(dli.warning) : ''}` : `DeckLink: ${esc(dli.reason)}`}</div></div>
     <div id="setLink"></div>
     <div class="row2">
       <div class="field"><label>OSC in port (Companion → ShowCue)</label><input id="setOscPort" type="number" value="${s.oscInPort}"></div>
@@ -1327,12 +1331,37 @@ async function openSettings() {
     const saveOuts = () => applySettings({ videoOutputs: outs, videoDisplayId: outs[0].displayId });
     outs.forEach((o, i) => {
       const n = i + 1;
-      const row = el(`<div class="screen-row"><input type="checkbox" title="Use this screen"><span class="snum">${n}</span><input class="sname" placeholder="Name"><select class="sdisp"><option value="">Choose a display…</option>${displays.map((d) => `<option value="${d.id}">${esc(d.label)}</option>`).join('')}</select><button>Open</button><button>Close</button><button>Identify</button></div>`);
-      const [en, , nm, disp, openB, closeB, idB] = row.children;
-      en.checked = o.enabled !== false; nm.value = o.name || `Screen ${n}`; disp.value = o.displayId ? String(o.displayId) : '';
+      const dlDevs = dli.available ? dli.devices : [];
+      const knownDl = o.decklink && !dlDevs.some((d) => d.id === o.decklink.id) ? `<option value="dl:${esc(o.decklink.id)}">DeckLink: ${esc(o.decklink.name || o.decklink.id)} (not connected)</option>` : '';
+      const row = el(`<div class="screen-row"><input type="checkbox" title="Use this screen"><span class="snum">${n}</span><input class="sname" placeholder="Name"><div class="sdwrap"><select class="sdisp"><option value="">Choose a display…</option><optgroup label="Displays">${displays.map((d) => `<option value="${d.id}">${esc(d.label)}</option>`).join('')}</optgroup>${dlDevs.length || knownDl ? `<optgroup label="Blackmagic DeckLink / UltraStudio">${dlDevs.map((d) => `<option value="dl:${esc(d.id)}">DeckLink: ${esc(d.name)}</option>`).join('')}${knownDl}</optgroup>` : ''}</select><select class="smode hidden" title="Video format sent to the DeckLink"></select></div><button>Open</button><button>Close</button><button>Identify</button></div>`);
+      const [en, , nm, wrapD, openB, closeB, idB] = row.children;
+      const [disp, modeSel] = wrapD.children;
+      en.checked = o.enabled !== false; nm.value = o.name || `Screen ${n}`;
+      disp.value = o.decklink ? 'dl:' + o.decklink.id : o.displayId ? String(o.displayId) : '';
+      const fillModes = () => {
+        const dev = o.decklink && dlDevs.find((d) => d.id === o.decklink.id);
+        modeSel.classList.toggle('hidden', !o.decklink);
+        if (!o.decklink) return;
+        const modes = dev ? dev.modes : [{ id: o.decklink.mode, name: o.decklink.modeName || o.decklink.mode }];
+        modeSel.innerHTML = modes.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+        if (!modes.some((m) => m.id === o.decklink.mode)) {
+          const pick = modes.find((m) => /1080p25/.test(m.name)) || modes.find((m) => /1080/.test(m.name)) || modes[0];
+          if (pick) { o.decklink.mode = pick.id; o.decklink.modeName = pick.name; }
+        }
+        modeSel.value = o.decklink.mode;
+      };
+      fillModes();
       en.onchange = () => { o.enabled = en.checked; saveOuts(); };
       nm.oninput = () => { o.name = nm.value; saveOuts(); };
-      disp.onchange = () => { o.displayId = disp.value || null; saveOuts(); };
+      disp.onchange = () => {
+        if (disp.value.startsWith('dl:')) {
+          const id = disp.value.slice(3), dev = dlDevs.find((d) => d.id === id);
+          o.decklink = { id, name: dev ? dev.name : id, mode: (o.decklink && o.decklink.id === id && o.decklink.mode) || '', modeName: '' };
+          o.displayId = null;
+        } else { o.decklink = null; o.displayId = disp.value || null; }
+        fillModes(); saveOuts();
+      };
+      modeSel.onchange = () => { o.decklink.mode = modeSel.value; o.decklink.modeName = modeSel.selectedOptions[0] ? modeSel.selectedOptions[0].textContent : ''; saveOuts(); };
       openB.onclick = async () => { await saveOuts(); await openOutput(n); };
       closeB.onclick = () => window.api.closeOutput(n);
       idB.onclick = async () => { await ensureOutput([n]); window.api.outputCmd({ op: 'ident', on: true, screen: n, names: outs.map((x) => x.name) }); setTimeout(() => window.api.outputCmd({ op: 'ident', on: false, screen: n }), 4000); };
@@ -1606,6 +1635,11 @@ window.api.onOscIn(({ address, args, from }) => {
   const displays = await window.api.listDisplays();
   for (const [i, o] of videoOutputs().entries()) {
     if (o.enabled !== false && o.displayId && displays.some((d) => String(d.id) === String(o.displayId) && !d.primary)) await openOutput(i + 1);
+    else if (o.enabled !== false && o.decklink && o.decklink.mode) {
+      const dli = await window.api.decklinkInfo();
+      if (dli.available && dli.devices.some((d) => d.id === o.decklink.id)) await openOutput(i + 1);
+      else log(`Screen ${i + 1} (${o.name}): DeckLink ${o.decklink.name || ''} isn’t connected`, 'err');
+    }
   }
   if (state.settings.backupMode) log('Backup mode is ON – this machine will not send OSC', 'err');
 })();

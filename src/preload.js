@@ -35,7 +35,9 @@ contextBridge.exposeInMainWorld('api', {
   fixtureImport: () => ipcRenderer.invoke('fixtures:import'),
 
   listDisplays: () => ipcRenderer.invoke('displays:list'),
-  openOutput: (screen, displayId) => ipcRenderer.invoke('output:open', { screen, displayId }),
+  openOutput: (screen, displayId, decklink) => ipcRenderer.invoke('output:open', { screen, displayId, decklink }),
+  decklinkInfo: () => ipcRenderer.invoke('decklink:info'),
+  decklinkStatus: () => ipcRenderer.invoke('decklink:status'),
   closeOutput: (screen) => ipcRenderer.invoke('output:close', screen),
   openOutputs: () => ipcRenderer.invoke('output:open-list'),
   outputCmd: (cmd) => ipcRenderer.send('output:cmd', cmd),
