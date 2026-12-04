@@ -271,6 +271,50 @@ const engine = new Engine({
   changed: () => { scheduleRowState(); if (window.Timeline) Timeline.requestDraw(); }
 });
 
+// ---------- hardware alerts ----------
+// Loud banners for things that break mid-show (audio interface or display unplugged).
+const Alerts = {
+  items: new Map(),
+  set(key, level, html) { this.items.set(key, { level, html }); this.render(); },
+  clear(key) { if (this.items.delete(key)) this.render(); },
+  render() {
+    const b = $('#alertBanner');
+    const html = [...this.items.values()].map((a) => `<div class="ab ${a.level === 'warn' ? 'warn' : ''}">${a.html}<span class="sp"></span></div>`).join('');
+    b.innerHTML = html; b.classList.toggle('hidden', !html);
+  }
+};
+function audioDeviceChanged({ lost, back }) {
+  const outsOn = (key) => showAudioOutputs().filter((o) => { const r = audioRoute(o.id); return (r.deviceId || 'default') === key; }).map((o) => o.name);
+  for (const d of lost) {
+    const outs = outsOn(d.key);
+    const where = state.settings.audioFallback === 'default' ? 'playing through this computer’s own output until it’s back' : 'silent, but cues keep running in time – sound returns when it’s reconnected';
+    Alerts.set('aud:' + d.key, 'bad', `<b>AUDIO INTERFACE DISCONNECTED</b> · ${esc(d.label || 'audio interface')}${outs.length ? ' (' + esc(outs.join(', ')) + ')' : ''} – ${where}`);
+    log(`AUDIO INTERFACE DISCONNECTED: ${d.label || d.key}${outs.length ? ' – ' + outs.join(', ') : ''}`, 'err');
+  }
+  for (const d of back) {
+    Alerts.clear('aud:' + d.key);
+    log(`Audio interface back: ${d.label || d.key} – sound restored`, 'err');
+  }
+  renderPills();
+}
+window.api.onOutputDisplay && window.api.onOutputDisplay((ev) => {
+  const cfg = videoOutputs()[ev.screen - 1] || {};
+  const name = `Screen ${ev.screen}${cfg.name && cfg.name !== 'Screen ' + ev.screen ? ' (' + cfg.name + ')' : ''}`;
+  if (ev.reopen) {
+    const busy = engine.instances.some((i) => i.live && i.kind === 'video' && (i.cue.screens || [1]).includes(ev.screen));
+    if (busy) log(`${name}: its display is now connected – click Open in Settings when the screen is free`, 'err');
+    else { log(`${name}: its display is now connected – opening it there`); openOutput(ev.screen); }
+    return;
+  }
+  if (ev.lost) {
+    Alerts.set('disp:' + ev.screen, 'bad', `<b>${esc(name.toUpperCase())} – DISPLAY DISCONNECTED</b> · its picture is hidden (sound keeps playing) and comes back when the display is reconnected`);
+    log(`${name}: display disconnected`, 'err');
+  } else {
+    Alerts.clear('disp:' + ev.screen);
+    log(`${name}: display reconnected – picture restored on ${ev.label || 'its display'}`, 'err');
+  }
+});
+
 // ---------- audio outputs ----------
 // The show names its outputs (e.g. Main, Video sound, Sting); each computer maps them to a device + channels.
 function showAudioOutputs() {
@@ -292,6 +336,9 @@ function applyAudioMap() {
   const map = {};
   for (const o of showAudioOutputs()) map[o.id] = m[o.id] || m.main;
   engine.setAudioMap(map);
+  engine.router.fallback = state.settings.audioFallback === 'default' ? 'default' : 'silent';
+  engine.router.onChange = audioDeviceChanged;
+  window.api.outputCmd({ op: 'audioFallback', value: engine.router.fallback });
 }
 function testOutput(id) {
   const bus = engine.router.bus(id);
@@ -323,6 +370,7 @@ async function openOutput(n = 1) {
   if (r && r.error) { outputWaiters.delete(n); log(`Screen ${n} (${cfg.name || 'output'}): ${r.error}`, 'err'); state.outputsOpen = await window.api.openOutputs(); renderPills(); return; }
   await ready;
   window.api.outputCmd({ op: 'sink', sinkId: state.settings.audioDeviceId });
+  window.api.outputCmd({ op: 'audioFallback', value: engine.router.fallback });
   state.outputsOpen = await window.api.openOutputs();
   log(`Screen ${n} (${cfg.name || 'output'}) open on ${r.decklink ? 'DeckLink ' : ''}${r.label}${r.primary ? ' – as a window on the main screen (that display isn’t connected)' : ''}`);
   renderPills();
@@ -534,6 +582,9 @@ function renderPills() {
   $('#pillBackup').classList.toggle('hidden', !s.backupMode);
   const am = audioMap();
   $('#pillAudio').textContent = 'Audio: ' + (am.main.label || 'System default') + (showAudioOutputs().length > 1 ? ` +${showAudioOutputs().length - 1}` : '');
+  const lostN = engine.router.lostDevices().length;
+  $('#pillAudio').classList.toggle('bad', lostN > 0);
+  if (lostN) $('#pillAudio').textContent = `Audio: ${lostN} interface${lostN === 1 ? '' : 's'} DISCONNECTED`;
   const pv = $('#pillVideo');
   const openN = (state.outputsOpen || []).length;
   pv.textContent = 'Video: ' + (openN ? `${openN} screen${openN === 1 ? '' : 's'}` : 'closed');
@@ -1244,6 +1295,7 @@ async function openSettings() {
     <h2>Settings & outputs</h2>
     <h4>This computer</h4>
     <div class="field"><label>Audio outputs (names belong to the show; the device and channels are set on each computer)</label><div id="setAudioOuts"></div><button id="setAudioAdd">+ Add output</button>
+    <div class="row2" style="margin-top:6px"><div class="field"><label>If an audio interface is unplugged during the show</label><select id="setAudFb"><option value="silent">Keep its cues running silently; sound returns when it’s plugged back in</option><option value="default">Play through this computer’s own output until it’s back</option></select></div><div></div></div>
     <div class="help">Each audio or video cue picks one of these. E.g. <i>Main</i> → TF USB 1–2, <i>Video sound</i> → 3–4, <i>MC sting</i> → 5 (mono). Channel pairs beyond 1–2 need a multichannel interface.</div></div>
     <div class="field"><label>Video / slide screens (video cues choose which of these they go to)</label><div id="setScreens"></div>
       <div class="help">A screen can be a display (HDMI, DisplayPort, USB-C) or a Blackmagic DeckLink / UltraStudio output (SDI/HDMI) – choose the video format the projector or switcher expects. ${dli.available ? `Desktop Video ${esc(dli.version || '')} · ${dli.devices.length} DeckLink output${dli.devices.length === 1 ? '' : 's'} found.${dli.warning ? ' ' + esc(dli.warning) : ''}` : `DeckLink: ${esc(dli.reason)}`}</div></div>
@@ -1329,6 +1381,8 @@ async function openSettings() {
       }
     };
     renderAudioOuts();
+    $('#setAudFb', root).value = s.audioFallback === 'default' ? 'default' : 'silent';
+    $('#setAudFb', root).onchange = (e) => applySettings({ audioFallback: e.target.value });
     $('#setAudioAdd', root).onclick = () => { showAudioOutputs().push({ id: newId(), name: 'Output ' + (showAudioOutputs().length + 1) }); markDirty(); applyAudioMap(); renderAudioOuts(); };
     const outs = videoOutputs();
     const sc = $('#setScreens', root);
@@ -1385,6 +1439,7 @@ async function openSettings() {
 
 async function applySettings(patch) {
   state.settings = await window.api.setSettings(patch);
+  if ('audioFallback' in patch) applyAudioMap();
   if ('audioMap' in patch || 'audioDeviceId' in patch) { applyAudioMap(); window.api.outputCmd({ op: 'sink', sinkId: state.settings.audioDeviceId }); log('Audio outputs updated'); }
   if ('backupMode' in patch) log(state.settings.backupMode ? 'Backup mode ON – OSC and DMX will not be sent' : 'Backup mode off – this machine sends OSC and DMX', 'err');
   if (['backupMode', 'linkPeers', 'linkPort'].some((k) => k in patch) && window.LinkCtl) LinkCtl.configure();

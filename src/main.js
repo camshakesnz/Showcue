@@ -275,7 +275,50 @@ function openOutput(screenNo, displayId, dl) {
     setTimeout(() => { try { if (!win.isDestroyed()) win.webContents.reload(); } catch (err) {} if (mainWin) mainWin.webContents.send('output:restarted', screenNo); }, 300);
   });
   outWins.set(screenNo, win);
+  outTarget.set(screenNo, { wantId: displayId ? String(displayId) : null, actualId: String(d.id), fallback: isPrimary, lost: false });
   return { screen: screenNo, id: d.id, label: d.label || `${d.bounds.width}×${d.bounds.height}`, primary: isPrimary };
+}
+
+// ---------- displays unplugged / plugged back in ----------
+// A full-screen output whose display disappears is hidden (instead of landing on top of the
+// operator's screen) and put back, still playing, when that display returns.
+const outTarget = new Map(); // screen number -> { wantId, actualId, fallback, lost }
+function onDisplayRemoved(old) {
+  for (const [n, w] of outWins) {
+    const t = outTarget.get(n);
+    if (!t || t.lost || decklink.isOpen(n) || w.isDestroyed() || t.actualId !== String(old.id)) continue;
+    t.lost = true;
+    try { if (w.isFullScreen()) w.setFullScreen(false); w.hide(); } catch (e) {}
+    logLine(`Screen ${n}: display ${old.id} disconnected – output hidden`);
+    if (mainWin) mainWin.webContents.send('output:display', { screen: n, lost: true });
+  }
+}
+function onDisplayAdded(nd) {
+  const id = String(nd.id);
+  const used = new Set([...outTarget.entries()].filter(([n, t]) => !t.lost && !t.fallback && outWins.has(n)).map(([, t]) => t.actualId));
+  const lost = [...outTarget.entries()].filter(([n, t]) => t.lost && outWins.has(n));
+  for (const [n, t] of outTarget) {
+    const w = outWins.get(n);
+    if (!w || w.isDestroyed()) continue;
+    const mine = t.wantId === id || t.actualId === id;
+    // same display back (or, if exactly one screen is missing, the new display takes its place)
+    const takeOver = t.lost && !mine && lost.length === 1 && !used.has(id) && nd.id !== screen.getPrimaryDisplay().id;
+    if (t.lost && (mine || takeOver)) {
+      t.lost = false; t.actualId = id;
+      try { w.setBounds(nd.bounds); w.showInactive(); setTimeout(() => { if (!w.isDestroyed()) { w.setBounds(nd.bounds); w.setFullScreen(true); } }, 250); } catch (e) {}
+      logLine(`Screen ${n}: display ${id} back – output restored`);
+      if (mainWin) { mainWin.webContents.send('output:display', { screen: n, lost: false, label: nd.label || `${nd.bounds.width}×${nd.bounds.height}` }); mainWin.focus(); }
+    } else if (t.fallback && t.wantId === id && mainWin) {
+      // the screen was opened as a window because its display was missing – reopen it properly
+      mainWin.webContents.send('output:display', { screen: n, lost: false, reopen: true, label: nd.label });
+    }
+  }
+}
+function onDisplayMetrics(d) {
+  for (const [n, t] of outTarget) {
+    const w = outWins.get(n);
+    if (w && !w.isDestroyed() && !t.lost && !t.fallback && t.actualId === String(d.id)) { try { w.setBounds(d.bounds); } catch (e) {} }
+  }
 }
 
 function openButtons() {
@@ -596,8 +639,13 @@ else {
     setTimeout(bump, 4000); app.on('browser-window-created', () => setTimeout(bump, 3000));
     powerMonitor.on('on-battery', () => { logLine('Power: running on battery'); if (mainWin) mainWin.webContents.send('power:battery', true); });
     powerMonitor.on('on-ac', () => { logLine('Power: back on mains'); if (mainWin) mainWin.webContents.send('power:battery', false); });
-    screen.on('display-added', () => mainWin && mainWin.webContents.send('displays:changed'));
-    screen.on('display-removed', () => mainWin && mainWin.webContents.send('displays:changed'));
+    screen.on('display-added', (e, d) => { onDisplayAdded(d); if (mainWin) mainWin.webContents.send('displays:changed'); });
+    screen.on('display-removed', (e, d) => { onDisplayRemoved(d); if (mainWin) mainWin.webContents.send('displays:changed'); });
+    screen.on('display-metrics-changed', (e, d) => onDisplayMetrics(d));
+    if (process.env.SHOWCUE_TEST) ipcMain.handle('test:display', (e, { kind, display }) => {
+      if (kind === 'removed') onDisplayRemoved(display); else onDisplayAdded(display);
+      return [...outTarget.entries()].map(([n, t]) => ({ n, ...t, visible: outWins.get(n) ? outWins.get(n).isVisible() : null }));
+    });
   });
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => { decklink.closeAll(); logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); });

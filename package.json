@@ -1,18 +1,19 @@
 {
   "name": "showcue",
   "productName": "ShowCue",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Cue player and lighting controller: audio, video, slides, OSC and Art-Net/sACN lighting cues.",
   "main": "src/main.js",
   "author": "Shakes Co.",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "dist:mac": "electron-builder --mac --arm64 --x64",
-    "dist:win": "electron-builder --win --x64",
-    "dist:mac-arm": "electron-builder --mac --arm64",
-    "dist:mac-intel": "electron-builder --mac --x64",
-    "rebuild-decklink": "cd node_modules/showcue-decklink && node-gyp rebuild"
+    "dist:mac": "electron-builder --mac --arm64 --x64 --publish never",
+    "dist:win": "electron-builder --win --x64 --publish never",
+    "dist:mac-arm": "electron-builder --mac --arm64 --publish never",
+    "dist:mac-intel": "electron-builder --mac --x64 --publish never",
+    "rebuild-decklink": "cd node_modules/showcue-decklink && node-gyp rebuild",
+    "test": "node test/run.js"
   },
   "devDependencies": {
     "electron": "^33.2.0",

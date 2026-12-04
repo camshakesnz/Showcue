@@ -341,3 +341,8 @@ table.mc td { vertical-align: top; }
 .ps-item.bad .ps-ic { background: var(--bad); color: #fff; }
 .ps-item.info .ps-ic { background: #334155; color: #cbd5e1; }
 .fb-row { display: grid; grid-template-columns: 22px 1.3fr 80px 1.2fr 0.9fr auto; gap: 6px; margin-bottom: 5px; align-items: center; }
+
+/* ---------- hardware alerts (audio interface / display lost) ---------- */
+#alertBanner .ab { display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 15px; background: #7f1d1d; color: #fff; border-bottom: 1px solid var(--bad); animation: lbpulse 1s ease-in-out infinite alternate; }
+#alertBanner .ab.warn { background: #451a03; color: #fcd34d; animation: none; font-size: 13px; padding: 6px 14px; }
+#alertBanner .ab .sp { flex: 1; }

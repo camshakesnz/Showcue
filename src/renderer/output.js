@@ -131,6 +131,7 @@ window.api.onOutputCmd((cmd) => {
         else removeLayer(id);
       }
       break;
+    case 'audioFallback': router.fallback = cmd.value === 'default' ? 'default' : 'silent'; break;
     case 'sink':
       sinkId = cmd.sinkId || 'default';
       for (const l of layers.values()) if (l.kind === 'video' && l.el.setSinkId) l.el.setSinkId(sinkId === 'default' ? '' : sinkId).catch(() => {});

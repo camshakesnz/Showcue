@@ -39,6 +39,7 @@ It runs on macOS and Windows.
 - [Reliability](#reliability)
 - [Editing](#editing)
 - [Video hardware notes](#video-hardware-notes)
+- [Testing](#testing)
 - [Licences](#licences)
 
 ---
@@ -425,6 +426,8 @@ Formats that play: WAV, MP3, AAC/M4A, FLAC, Ogg/Opus; H.264, HEVC (on supported 
 - **Fast GO:** moving to the next cue only touches the rows that change. The next three cues' audio is preloaded so GO is instant.
 - **Errors:** a cue that fails to start, or fails while running, is stopped and logged without affecting anything else. Program errors are logged rather than shown as pop-ups.
 - **Crashes:** if a video screen crashes, it restarts by itself.
+- **Audio interface unplugged:** a red banner names the interface and the outputs it carried, and the audio pill turns red. Those outputs keep running silently so cues stay in time, and sound returns, in the right place, the moment the interface is plugged back in. In Settings you can instead send it to the computer's own output until it's back.
+- **Display unplugged:** that screen's picture is hidden, rather than landing on top of the operator's screen, and a red banner shows. Sound keeps playing. When the display is plugged back in, the picture returns full-screen, still playing. A screen that was opened before its display was connected moves onto the display as soon as it appears.
 
 ## Editing
 
@@ -456,6 +459,19 @@ Each video screen is either a normal display output (HDMI, DisplayPort, USB-C or
 - **If it's unavailable:** if DeckLink support couldn't be built into your copy of ShowCue, or Desktop Video isn't installed, Settings says so and everything else works as normal.
 
 The DeckLink support is a small native add-on in `native/decklink` (see its README). Building from source needs the platform's C++ tools: the Xcode command-line tools on Mac, or Visual Studio Build Tools on Windows. Without them the install skips the add-on.
+
+## Testing
+
+`npm test` runs the automated tests. On Linux they need `xvfb` for a virtual display; on a Mac they open real windows. They also run on GitHub for every push. They launch ShowCue, drive it and check what comes out:
+
+- **Timing:** OSC cues fire on time, including timeline cues, "at song end" cues, auto-follow and GO over OSC.
+- **Lighting:** the actual Art-Net and sACN packets carry the right levels, fades, 16-bit position, FX chase and block cues.
+- **Show files and media:** cue lists (including opening older single-list shows), saving with backups, recovery copies, templates, bundles, media checking and conversion, the pre-show check, and Companion feedback.
+- **Main/backup link:** a backup that starts late catches up mid-song, then follows every action, loads a changed show, and reports MAIN LOST.
+- **DeckLink and hardware recovery:** DeckLink output through a simulated card, an audio interface unplugged and replugged, and a display unplugged and replugged.
+- **Companion module:** the module's actions, feedback and presets against a running ShowCue.
+
+To run only some tests, name them: `npm test -- timing link`.
 
 ## Licences
 

@@ -54,7 +54,7 @@ d.actions.custom.callback({ options: { address: '/cue/B 6/start', arg: '' } })
 ok(JSON.stringify(sample.sent) === JSON.stringify([['/go', undefined], ['/list/hz/go', undefined], ['/cue/HZON/toggle', [2]], ['/action/clear-video', [1]], ['/action/blackout/on', undefined], ['/cue/B 6/start', []]]), 'actions send the right ShowCue commands: ' + JSON.stringify(sample.sent))
 
 // ---- 2. live, against a running ShowCue ----
-const c = new ShowCueClient('127.0.0.1', 53001)
+const c = new ShowCueClient('127.0.0.1', Number(process.env.SHOWCUE_PORT) || 53001)
 const got = { hello: null, show: null, state: {} }
 c.on('hello', (m) => (got.hello = m))
 c.on('show', (m) => (got.show = m))

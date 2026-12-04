@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld('api', {
   onLinkMessage: on('link:message'),
   onLinkStatus: on('link:status'),
   onOutputRestarted: on('output:restarted'),
+  onOutputDisplay: on('output:display'),
+  testDisplay: (kind, display) => ipcRenderer.invoke('test:display', { kind, display }),
   onMenu: on('menu'),
   onOscIn: on('osc:in'),
   onOscInStatus: on('status:oscIn'),
