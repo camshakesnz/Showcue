@@ -49,9 +49,10 @@
 
   <nav id="tabs">
     <button data-tab="cues" class="on">Cues</button>
-    <button data-tab="programmer">Programmer</button>
-    <button data-tab="palettes">Palettes &amp; FX</button>
-    <button data-tab="patch">Patch</button>
+    <button data-tab="audio">Audio</button>
+    <button data-tab="video">Video</button>
+    <button data-tab="lighting">Lighting</button>
+    <span id="subtabs" class="subtabs hidden"><button data-tab="programmer">Programmer</button><button data-tab="palettes">Palettes &amp; FX</button><button data-tab="patch">Patch</button></span>
   </nav>
 
   <div id="tab-cues" class="tabpane">
@@ -123,6 +124,9 @@
 
   </div><!-- /tab-cues -->
 
+  <div id="tab-audio" class="tabpane hidden"></div>
+  <div id="tab-video" class="tabpane hidden"></div>
+
   <div id="tab-programmer" class="tabpane hidden">
     <div class="prog">
       <div class="prog-left">
@@ -146,7 +150,7 @@
           <button id="progRecord" class="primary" title="Record the programmer into a light cue (R)">● Record cue</button>
           <button id="progRecPal" title="Record the programmer into a palette">Record palette</button>
           <button id="progLocate" title="Selected fixtures to full, open white, centred (L)">Locate</button>
-          <button id="progClear" title="Clear the programmer (C)">Clear</button>
+          <button id="progClear" title="Clear (C): first press deselects, the next press (or a double-click) clears the programmer">Clear</button>
           <button id="progBlind" title="Blind: program on the plot without changing the rig – cues keep playing on stage">Blind</button>
           <button id="progDmx" title="Turn this computer’s DMX output on or off (Settings has the outputs)">DMX: OFF</button>
           <span class="gm"><span>GM</span><input id="progGM" type="range" min="0" max="100" value="100"><span id="progGMv">100%</span></span>
@@ -165,7 +169,7 @@
         <button id="palRecord" class="primary" title="Record the programmer into a light cue (R)">● Record cue</button>
         <button id="palRecPal" title="Record the programmer into a palette">Record palette ▾</button>
         <button id="palLocate" title="Selected fixtures to full, open white, centred (L)">Locate</button>
-        <button id="palClear" title="Clear the programmer (C)">Clear</button>
+        <button id="palClear" title="Clear (C): first press deselects, the next press (or a double-click) clears the programmer">Clear</button>
         <button id="palBlind" title="Blind: program without changing the rig – cues keep playing on stage">Blind</button>
       </div>
     </aside></div>
@@ -178,10 +182,11 @@
       <button id="patchCustom">New custom profile…</button>
       <button id="patchAll">Select all</button>
       <button id="patchAuto">Auto-create groups &amp; palettes…</button>
+      <span class="seg"><button id="patchViewList" title="Fixture list">List</button><button id="patchViewGrid" title="Universe grid: see what is patched where">Grid</button></span>
       <span id="patchCount" class="help"></span>
     </div>
     <div class="patchwrap">
-      <div class="patchlist"><table class="ptable"><thead><tr><th>#</th><th>Name</th><th>Fixture type</th><th>Mode</th><th>Univ.Addr</th><th>Ch</th><th>Groups</th></tr></thead><tbody id="patchBody"></tbody></table></div>
+      <div class="patchlist"><div id="patchGrid" class="patchgrid hidden"></div><table id="patchTable" class="ptable"><thead><tr><th>#</th><th>Name</th><th>Fixture type</th><th>Mode</th><th>Univ.Addr</th><th>Ch</th><th>Groups</th></tr></thead><tbody id="patchBody"></tbody></table></div>
       <aside id="patchSide" class="patchside"></aside>
     </div>
   </div>
@@ -198,6 +203,7 @@
   <script src="lightui.js"></script>
   <script src="safety.js"></script>
 <script src="mediacheck.js"></script>
+<script src="mediatab.js"></script>
 <script src="preshow.js"></script>
 <script src="feedback.js"></script>
 <script src="linkctl.js"></script>

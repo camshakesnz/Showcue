@@ -29,6 +29,7 @@ It runs on macOS and Windows.
 - [Video and stills](#video-and-stills)
 - [Audio outputs](#audio-outputs)
 - [Button panel](#button-panel)
+- [Screens](#screens)
 - [Lighting](#lighting)
 - [Companion module](#companion-module)
 - [Remote control (OSC)](#remote-control-osc)
@@ -66,7 +67,7 @@ A GitHub Actions workflow builds both platforms when you push a `v*` tag.
 
 ## Settings
 
-Open **Show › Settings & Outputs** (Cmd/Ctrl+,). Some settings are saved in the show file and travel with it. Others belong to the machine and are kept on each computer.
+Open **Show › Settings & Outputs** (Cmd/Ctrl+,). Settings are in tabs: **General**, **Audio**, **Video**, **Lighting**, **Control & OSC** and **Main & backup**; it reopens on the tab you used last. Some settings are saved in the show file and travel with it. Others belong to the machine and are kept on each computer.
 
 | Setting | Saved in | What it does |
 |---|---|---|
@@ -193,6 +194,13 @@ A show has named audio outputs, such as *Main*, *Video sound*, *Stings* or *Fold
 
 Set the number of columns, and give each button a label and colour. With the panel focused, keys 1–9 press the first nine buttons. Every button can also be pressed remotely with `/button/N`.
 
+## Screens
+
+The tabs along the top are **Cues**, **Audio**, **Video** and **Lighting**. Lighting has three sections, shown beside it when it's open: **Programmer**, **Palettes & FX** and **Patch**. It goes back to the section you used last. Space is GO on every tab.
+
+- **Audio:** every audio file the show uses, with the cues that use it (click one to jump to it), length, format (codec, sample rate, bit depth, channels), file size and whether it plays on this computer. ▶ listens to a file through the output you pick at the bottom, kept separate from the show's outputs; it asks first if cues are running. **Finder/Explorer** shows the file, **Replace…** swaps it in every cue that uses it, and **Convert** fixes a file that can't play. **Check all files** tests them all.
+- **Video:** the same for video and stills, with resolution, codec, frame rate, transparency and audio. Click a file to preview it on the right; the preview stays on this screen and never goes to the output screens.
+
 ## Lighting
 
 ShowCue can run the lights itself over Art-Net or sACN. You patch fixtures, build looks in the Programmer, save palettes, and record light cues. Light cues go in the cue list or inside a timeline, where they sit on the waveform like any other cue. To drive an external console instead, use OSC cues; you can also mix the two.
@@ -208,6 +216,7 @@ ShowCue can run the lights itself over Art-Net or sACN. You patch fixtures, buil
 - **Custom profiles:** **New custom profile…**, or **Edit a copy of this profile** on a patched fixture, opens the profile editor. For each channel you set its name, function, 16-bit fine channel, default value, and labelled ranges such as wheel slots and shutter states.
 - **Groups:** create them from the selection, add to them, remove from them and reorder them. A group's order is the order effects run across its fixtures.
 - **Per fixture:** invert pan or tilt, and mark it **Independent** (see below).
+- **List or Grid:** **Grid** shows each universe as 512 channels with every fixture drawn where it's patched (number and name), coloured by fixture type. Channels patched twice show red. Click a fixture to select it; right-click an empty channel to move the selected fixtures there.
 - **Checks:** the fixture list highlights address conflicts, and a DMX monitor shows every channel live.
 - **Portability:** patched profiles are saved inside the show file, so the show opens on any machine.
 
@@ -215,20 +224,27 @@ To refresh the bundled libraries, run `node tools/update-fixture-library.js`.
 
 ### Programmer
 
-- **Stage plot:** click or drag a box to select fixtures. **Arrange plot** lays them out like the rig. Group buttons select whole groups, and ◀ ▶ (or `[` `]`) step through a group one fixture at a time.
+- **Stage plot:** works like a console. Each click adds a fixture to the selection (click again to take it out), and dragging a box adds everything inside it (Alt-drag takes them out). Double-click a fixture to select just that one. **Arrange plot** lays them out like the rig. Group buttons select whole groups (shift-click adds); after three rows they scroll. ◀ ▶ (or `[` `]`) step through a group one fixture at a time.
 - **What the rig is doing:** each fixture on the plot is filled with the colour it's outputting. The ring round it shows its intensity, and its name and level (%) sit underneath. Moving lights show a line for pan and tilt. A yellow outer ring means selected, and a red edge means the fixture is in the programmer. **Names** turns the labels off for a crowded plot.
 - **Intensity, Colour, Position, Beam and Raw tabs:**
   - Colour: picks and swatches convert automatically for RGB(W/A), CMY, hue/saturation and colour-wheel fixtures.
   - Position: a pan/tilt pad, with fan pan and fan tilt.
   - Beam: gobo, prism and shutter slots, plus focus, zoom, iris and frost.
-- **FX tab:** effects run on the selection in the order you selected it. **Speed** (BPM), **Size**, **Spread** and **Wings** are sliders with a number box for an exact value, and **Tap** sets the speed from the beat. They change the FX running in the programmer straight away, without a jump, and are recorded with the cue. Greyed values are the FX's own; ↺ goes back to them.
-- **Locate (L)** brings the selection to full, open white and centred. **Clear (C)** empties the programmer.
+- **FX tab:** effects run on the selection in the order you selected it. **Speed** (BPM), **Size**, **Spread**, **Wings**, **Fan over** and **Blocks** are sliders with a number box for an exact value, and **Tap** sets the speed from the beat. They change the FX running in the programmer straight away, without a jump, and are recorded with the cue. Greyed values are the FX's own; ↺ goes back to them.
+- **Locate (L)** brings the selection to full, open white and centred.
+- **Clear (C)** works like a console: the first press clears the selection and keeps the programmer; the next press, or a double-click, clears the programmer. Each clear is written to the log with what triggered it.
 - **Blind** lets you edit without changing the stage (see below).
 - **Grand master** and **Blackout**.
-- **Record cue (R):** records a new cue after the selected cue, records into the current timeline at the cursor or playhead, or merges into or replaces the selected light cue.
+- **Record cue (R):** choose where it goes:
+  - a **new cue** in any cue list, after the selected cue or at the start or end;
+  - **in the timeline** at the cursor or playhead;
+  - **update** any existing light cue, merging the programmer in or replacing it;
+  - the **Looks library**, to reuse.
 - **Record palette:** saves the programmer's values as a palette.
 
 Recording stores values by **group** wherever a whole group has the same values, so cues follow you when you re-patch or change a group.
+
+**Looks library:** stored looks appear as tiles in the **Looks** column on the Palettes & FX page. Click one to add it to the programmer (on top of what's there). Right-click for **Add to the cue list**, **Update** (merge or replace from the programmer), **Rename** and **Delete**. A light cue's inspector has **Save to Looks library**. Cues made from a look are copies, so changing the look later doesn't change them. Cues can also be copied and pasted.
 
 ### Auto-create groups & palettes
 
@@ -256,7 +272,11 @@ Run it again after re-patching. It updates the palettes it made itself, and it n
   - Colour: rainbow, chase.
   - Beam: zoom breathe.
   - Each effect has speed (BPM), size, spread, wings and direction, set with sliders or typed numbers. Edit an FX in the library and every cue using it follows, live on stage.
-- **Fanning:** spread offsets each fixture along the effect. At 0° all fixtures move together, at 180° alternate fixtures move opposite, and at 360° they're evenly spaced, for chases and waves. **Wings** mirrors the spread out from the centre.
+- **Fanning** works like MA and Onyx. Fixtures are taken in selection order, and only the ones the effect can move count: a circle on pars and movers spaces just the movers.
+  - **Spread** 360° spaces the fixtures evenly over one cycle (4 fixtures sit at 0°, 90°, 180° and 270°); 0° moves them together; 180° puts alternate fixtures opposite.
+  - **Fan over N** repeats the pattern every N fixtures: 8 fixtures fanned over 4 are two sets of 0°/90°/180°/270°.
+  - **Blocks N** moves N neighbouring fixtures together as one step.
+  - **Wings** mirrors the pattern out from the centre.
 
 ### Light cues
 
@@ -413,6 +433,7 @@ Once linked:
 ShowCue checks every media file by decoding it on this computer, not by trusting the file extension.
 
 - **What it flags:** files it can't play, such as ProRes video, AIFF audio and some other codecs. They're marked **⚠ can't play** in the cue list, and a red pill appears in the top bar. Adding such a file opens the converter straight away.
+- **Seeing everything:** the Audio and Video tabs list every file with its status (see [Screens](#screens)).
 - **Converting (File › Check & Convert Media…):** makes a copy next to the original and points the cues at the copy. The original is left alone. The bundled ffmpeg is used, or the system's own.
   - Video becomes H.264 `.mp4`.
   - Video with transparency, such as ProRes 4444, becomes VP9 `.webm`, which keeps the alpha.
@@ -430,6 +451,7 @@ Formats that play: WAV, MP3, AAC/M4A, FLAC, Ogg/Opus; H.264, HEVC (on supported 
 - **Crashes:** if a video screen crashes, it restarts by itself.
 - **Audio interface unplugged:** a red banner names the interface and the outputs it carried, and the audio pill turns red. Those outputs keep running silently so cues stay in time, and sound returns, in the right place, the moment the interface is plugged back in. In Settings you can instead send it to the computer's own output until it's back.
 - **Display unplugged:** that screen's picture is hidden, rather than landing on top of the operator's screen, and a red banner shows. Sound keeps playing. When the display is plugged back in, the picture returns full-screen, still playing. A screen that was opened before its display was connected moves onto the display as soon as it appears.
+- **Sliders let go of the keyboard** as soon as you release them, so arrow keys, Page Down or Home meant for something else can't quietly move the last fader you touched.
 
 ## Editing
 

@@ -477,7 +477,7 @@ function registerIpc() {
   ipcMain.on('app:state', (e, st) => { appState = { ...appState, ...st }; });
   // media checks & conversion
   ipcMain.handle('media:ffmpeg', () => media.ffmpegPath());
-  ipcMain.handle('media:probe', (e, file) => media.probe(file));
+  ipcMain.handle('media:probe', async (e, file) => { const r = await media.probe(file); try { r.size = fs.statSync(file).size; } catch (err) {} return r; });
   const convJobs = new Map();
   ipcMain.handle('media:convert', async (e, { file, kind, info }) => {
     const job = media.convert(file, kind, info, (pct) => { if (mainWin) mainWin.webContents.send('media:progress', { file, pct }); });

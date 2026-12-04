@@ -54,7 +54,12 @@ function probe(file) {
         if (/attached pic/.test(s)) out.video.attachedPic = true;
       }
       const am = /Stream #[^\n]*?Audio: ([^\n]+)/.exec(err);
-      if (am) out.audio = { codec: am[1].split(/[ ,]/)[0], detail: am[1].split(',').slice(0, 3).join(',') };
+      if (am) {
+        const a = am[1];
+        out.audio = { codec: a.split(/[ ,]/)[0], detail: a.split(',').slice(0, 3).join(','), rate: Number((/(\d+) Hz/.exec(a) || [])[1]) || 0, channels: ((/Hz, ([^,]+)/.exec(a) || [])[1] || '').trim(), bits: ((/, (s16|s24|s32|flt|fltp|s16p|s32p|dbl)\b/.exec(a) || [])[1] || '') };
+      }
+      if (out.video) out.video.fps = Number((/, ([\d.]+) fps/.exec(vm[1]) || [])[1]) || 0;
+      const br = /bitrate: (\d+) kb\/s/.exec(err); if (br) out.kbps = Number(br[1]);
       resolve(out);
     });
   });

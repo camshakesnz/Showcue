@@ -16,7 +16,8 @@
     ['Pink', '#ff5fa8'], ['Soft Pink', '#ffb3d1'], ['Peach', '#ffb38a'], ['Warm White', '#ffd9a0'], ['White', '#ffffff'], ['Cool White', '#dfefff']
   ];
   let labelsSaved = true; try { labelsSaved = localStorage.getItem('showcue.plotLabels') !== '0'; } catch (e) {}
-  const ui = { labels: labelsSaved, tab: 'cues', feat: 'intensity', arrange: false, palEdit: null, patchSel: [], libIndex: null, plotDrag: null, lastGroup: null, stepIdx: -1, fxOver: {} };
+  let patchViewSaved = 'list'; try { patchViewSaved = localStorage.getItem('showcue.patchView') || 'list'; } catch (e) {}
+  const ui = { patchView: patchViewSaved, labels: labelsSaved, tab: 'cues', feat: 'intensity', arrange: false, palEdit: null, patchSel: [], libIndex: null, plotDrag: null, lastGroup: null, stepIdx: -1, fxOver: {} };
   let plotCanvas, plotCtx;
 
   // ---------- helpers ----------
@@ -84,7 +85,9 @@
     ['rate', 'Speed', { min: 2, max: 600, log: true, step: 1, unit: 'BPM', typedMin: 0.5, typedMax: 1200, def: 60 }],
     ['size', 'Size', { min: 0, max: 1, step: 0.01, unit: '', def: 1 }],
     ['spread', 'Spread', { min: 0, max: 720, step: 5, unit: '°', def: 0 }],
-    ['wings', 'Wings', { min: 1, max: 8, step: 1, unit: '', def: 1 }]
+    ['wings', 'Wings', { min: 1, max: 8, step: 1, unit: '', def: 1 }],
+    ['groups', 'Fan over', { min: 0, max: 24, step: 1, unit: '0 = all', def: 0 }],
+    ['blocks', 'Blocks', { min: 1, max: 12, step: 1, unit: '', def: 1 }]
   ];
   function setFxOver(key, v) { if (v === null) delete ui.fxOver[key]; else ui.fxOver[key] = v; lighting.progFxSetOver(key, v); }
   function fxOverrides(p) {
@@ -121,10 +124,18 @@
   function rerenderFxControls() { if (ui.tab === 'programmer') renderProgrammer(); else if (ui.tab === 'palettes') renderPalSide(); }
 
   // ---------- tabs ----------
+  const LIGHT_TABS = ['programmer', 'palettes', 'patch'];
   function setTab(tab) {
+    if (tab === 'lighting') tab = ui.lastLight || 'programmer';
+    const light = LIGHT_TABS.includes(tab);
+    if (light) ui.lastLight = tab;
+    if (ui.tab === 'audio' && tab !== 'audio' && window.MediaTab) { /* keep a preview playing while you look elsewhere */ }
     ui.tab = tab;
-    for (const b of document.querySelectorAll('#tabs [data-tab]')) b.classList.toggle('on', b.dataset.tab === tab);
+    for (const b of document.querySelectorAll('#tabs > [data-tab]')) b.classList.toggle('on', b.dataset.tab === tab || (b.dataset.tab === 'lighting' && light));
+    for (const b of document.querySelectorAll('#subtabs [data-tab]')) b.classList.toggle('on', b.dataset.tab === tab);
+    $('#subtabs').classList.toggle('hidden', !light);
     for (const p of document.querySelectorAll('.tabpane')) p.classList.toggle('hidden', p.id !== 'tab-' + tab);
+    if ((tab === 'audio' || tab === 'video') && window.MediaTab) MediaTab.render(tab);
     if (tab === 'programmer') { renderProgrammer(); requestPlot(); }
     if (tab === 'palettes') renderPalettes();
     if (tab === 'patch') renderPatch();
@@ -245,9 +256,9 @@
         if (ui.arrange) {
           if (!lighting.selection.includes(f.id)) lighting.select([f.id], e.shiftKey ? 'add' : 'set');
           ui.plotDrag = { kind: 'move', x0: x, y0: y, start: lighting.selection.map((id) => { const fx = lighting.fixture(id); return [fx, fx.x, fx.y]; }) };
-        } else lighting.select([f.id], e.shiftKey || e.metaKey || e.ctrlKey ? 'toggle' : 'set');
+        } else lighting.select([f.id], 'toggle'); // like a console: clicks build up the selection
         ui.stepIdx = -1;
-      } else ui.plotDrag = { kind: 'rubber', x0: x, y0: y, x1: x, y1: y, add: e.shiftKey || e.metaKey || e.ctrlKey };
+      } else ui.plotDrag = { kind: 'rubber', x0: x, y0: y, x1: x, y1: y, remove: e.altKey };
       requestPlot();
     });
     plotCanvas.addEventListener('pointermove', (e) => {
@@ -261,16 +272,21 @@
       }
       requestPlot();
     });
+    plotCanvas.addEventListener('dblclick', (e) => { // double-click a fixture: select just that one
+      if (ui.arrange) return;
+      const [x, y] = pos(e); const f = plotHit(x, y);
+      if (f) { lighting.select([f.id]); ui.stepIdx = -1; }
+    });
     plotCanvas.addEventListener('pointerup', () => {
       const d = ui.plotDrag; ui.plotDrag = null;
       if (d && d.kind === 'rubber') {
         const g = plotGeom();
         const [xa, xb] = [Math.min(d.x0, d.x1), Math.max(d.x0, d.x1)], [ya, yb] = [Math.min(d.y0, d.y1), Math.max(d.y0, d.y1)];
-        if (xb - xa < 3 && yb - ya < 3) { if (!d.add) lighting.select([]); }
-        else {
+        if (xb - xa >= 3 || yb - ya >= 3) { // a box adds what's inside it (Alt: takes it out); a click on empty space does nothing
           const hit = L().fixtures.filter((f) => { const [fx, fy] = plotXY(f, g); return fx >= xa && fx <= xb && fy >= ya && fy <= yb; })
             .sort((a, b) => a.x - b.x || a.y - b.y).map((f) => f.id);
-          lighting.select(hit, d.add ? 'add' : 'set');
+          if (d.remove) lighting.select(lighting.selection.filter((id) => !hit.includes(id)));
+          else lighting.select(hit, 'add');
         }
       }
       if (d && d.kind === 'move' && d.moved) markDirty();
@@ -501,7 +517,18 @@
 
   // ---------- record ----------
   function selectedLightCue() { const f = state.selectedId && findCue(state.selectedId); return f && f.cue.type === 'light' ? f.cue : null; }
-  function recordCueDialog() {
+  // Record: a new cue in any cue list (after the selected cue, or at the start / end), into the current
+  // timeline, over an existing light cue (merge or replace), or into the Looks library to reuse.
+  function topOf(id) { const f = id && findCue(id); return f ? (f.parent || f.cue) : null; }
+  function listOfCue(cue) { return state.show.lists.find((L) => L.cues.includes(cue)) || null; }
+  function lightCueOptions(selId) {
+    return state.show.lists.map((Lst) => {
+      const opts = [];
+      walk(Lst.cues, (c) => { if (c.type === 'light') opts.push(`<option value="${c.id}" ${c.id === selId ? 'selected' : ''}>${esc((c.number ? c.number + ' · ' : '') + (c.name || 'Light cue'))}</option>`); });
+      return opts.length ? `<optgroup label="${esc(Lst.name)}">${opts.join('')}</optgroup>` : '';
+    }).join('');
+  }
+  function recordCueDialog(opts = {}) {
     if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty – set some values first.'); return; }
     const existing = selectedLightCue();
     const owner = window.Timeline && Timeline.ownerId ? findCue(Timeline.ownerId) : null;
@@ -509,41 +536,95 @@
     const tl = window.Timeline && Timeline._tl;
     const live = group ? engine.liveInstance(group.id) : null;
     const tlTime = live ? live.position() : tl && tl.cursor !== null ? tl.cursor : null;
+    const nLights = allCues().filter((c) => c.type === 'light').length;
+    const anyLight = nLights > 0;
+    const selTop = topOf(state.selectedId);
+    const curList = activeList();
     openModal(`<h2>Record light cue</h2>
-      <div class="row2"><div class="field"><label>Name</label><input id="rcName" value="Look ${allCues().filter((c) => c.type === 'light').length + 1}"></div><div class="field"><label>Fade (s)</label><input id="rcFade" type="number" step="0.1" value="2"></div></div>
+      <div class="row2"><div class="field"><label>Name</label><input id="rcName" value="${esc(opts.name || 'Look ' + (nLights + 1))}"></div><div class="field"><label>Fade (s)</label><input id="rcFade" type="number" step="0.1" value="2"></div></div>
       <div class="check"><input type="checkbox" id="rcBlock"><label for="rcBlock">Block – everything not in this cue goes to its default (blackout for intensity)</label></div>
       <div class="check"><input type="checkbox" id="rcSel"><label for="rcSel">Only record the selected fixtures</label></div>
-      <div class="btnrow" style="margin-top:14px;flex-direction:column;align-items:stretch">
-        <button id="rcAfter" class="primary">New cue after the selected cue in the cue list</button>
-        ${group ? `<button id="rcTl">New cue in timeline ${esc(group.number || group.name)} at ${tlTime !== null ? Timeline && fmtT(tlTime) : '0:00.0'}</button>` : ''}
-        ${existing ? `<button id="rcMerge">Update “${esc(existing.name)}” (merge the programmer into it)</button><button id="rcReplace">Replace “${esc(existing.name)}” with the programmer</button>` : ''}
+      <div class="rc-where">
+        <label class="rc-opt"><input type="radio" name="rcTo" value="new" checked><span><b>New cue</b> in
+          <select id="rcList">${state.show.lists.map((Lst) => `<option value="${Lst.id}" ${Lst === curList ? 'selected' : ''}>${esc(Lst.name)}</option>`).join('')}</select>
+          <select id="rcPos"><option value="after">after the selected cue</option><option value="end">at the end</option><option value="start">at the start</option></select></span></label>
+        ${group ? `<label class="rc-opt"><input type="radio" name="rcTo" value="tl"><span><b>In timeline</b> ${esc(group.number || group.name)} at ${tlTime !== null ? fmtT(tlTime) : '0:00.0'}</span></label>` : ''}
+        ${anyLight ? `<label class="rc-opt"><input type="radio" name="rcTo" value="update"><span><b>Update</b> <select id="rcCue">${lightCueOptions(existing && existing.id)}</select>
+          <select id="rcHow"><option value="merge">merge the programmer in</option><option value="replace">replace it</option></select></span></label>` : ''}
+        <label class="rc-opt"><input type="radio" name="rcTo" value="look"><span><b>Looks library</b> – store it to reuse (from the Palettes &amp; FX page)</span></label>
       </div>
-      <div class="modal-actions"><button id="rcCancel">Cancel</button></div>`, (root) => {
+      <div class="modal-actions"><button id="rcCancel">Cancel</button><button id="rcOk" class="primary">Record</button></div>`, (root) => {
       const data = () => {
         const d = lighting.progToLight($('#rcSel', root).checked);
         return { ...emptyLight(), ...d, fade: Number($('#rcFade', root).value) || 0, block: $('#rcBlock', root).checked };
       };
+      const to = () => (root.querySelector('input[name="rcTo"]:checked') || {}).value;
+      const pick = (v) => { const r = root.querySelector(`input[name="rcTo"][value="${v}"]`); if (r) r.checked = true; };
+      for (const id of ['rcList', 'rcPos']) $('#' + id, root).addEventListener('change', () => pick('new'));
+      for (const id of ['rcCue', 'rcHow']) { const x = $('#' + id, root); if (x) x.addEventListener('change', () => pick('update')); }
+      if (opts.to) pick(opts.to);
+      // "after the selected cue" only makes sense in the list the selected cue is in
+      const syncPos = () => { const Lst = listById($('#rcList', root).value); const ok = selTop && Lst && Lst.cues.includes(selTop); const p = $('#rcPos', root); p.options[0].disabled = !ok; if (!ok && p.value === 'after') p.value = 'end'; };
+      $('#rcList', root).addEventListener('change', syncPos); syncPos();
       $('#rcCancel', root).onclick = closeModal;
-      $('#rcAfter', root).onclick = () => {
-        const cue = makeCue('light', { name: $('#rcName', root).value || 'Look', light: data() });
-        const sel = selected();
-        if (sel && sel.parent) { // a cue inside a group is selected: add after its group
-          const top = sel.parent; const i = state.show.cues.indexOf(top); state.show.cues.splice(i + 1, 0, cue); markDirty(); select(cue.id);
-        } else insertCue(cue);
-        closeModal(); log(`Recorded light cue “${cue.name}”`); toast(`Recorded light cue${cue.number ? ' ' + cue.number : ''} “${cue.name}”`);
+      $('#rcName', root).select();
+      $('#rcOk', root).onclick = () => {
+        const name = $('#rcName', root).value || 'Look';
+        const where = to();
+        if (where === 'new') {
+          const Lst = listById($('#rcList', root).value) || curList;
+          const cue = makeCue('light', { name, light: data() });
+          const pos = $('#rcPos', root).value;
+          const i = pos === 'start' ? 0 : pos === 'after' && selTop && Lst.cues.includes(selTop) ? Lst.cues.indexOf(selTop) + 1 : Lst.cues.length;
+          Lst.cues.splice(i, 0, cue);
+          markDirty();
+          if (Lst === activeList()) select(cue.id); else renderAll();
+          closeModal(); log(`Recorded light cue “${cue.name}” in ${Lst.name}`); toast(`Recorded “${cue.name}” in ${Lst.name}`);
+        } else if (where === 'tl' && group) {
+          const cue = makeCue('light', { name, light: data(), preWait: Math.max(0, Math.round((tlTime || 0) * 100) / 100) });
+          group.children.push(cue);
+          const master = ShowEngine.findMasterCue(group, resolvePath);
+          group.children.sort((a, b) => (a === master ? -1 : b === master ? 1 : (a.atAudioEnd ? 1e9 : Number(a.preWait) || 0) - (b.atAudioEnd ? 1e9 : Number(b.preWait) || 0)));
+          state.collapsed.delete(group.id); markDirty(); select(cue.id); closeModal();
+          log(`Recorded “${cue.name}” at ${fmtT(cue.preWait)} in ${group.number || group.name}`); toast(`Recorded “${cue.name}” at ${fmtT(cue.preWait)} in ${group.number || group.name}`);
+        } else if (where === 'update') {
+          const f = findCue($('#rcCue', root).value); if (!f) return;
+          const c = f.cue, d = data(), merge = $('#rcHow', root).value === 'merge'; c.light = c.light || emptyLight();
+          if (merge) lighting.mergeLight(c.light, d);
+          else c.light = { ...c.light, groups: d.groups, fixtures: d.fixtures, fx: d.fx };
+          markDirty(); closeModal(); renderList(); renderInspector();
+          const how = merge ? 'Updated' : 'Replaced';
+          log(`${how} “${c.name}”`); toast(`${how} “${c.name}”`);
+        } else if (where === 'look') {
+          const look = { id: nid('look'), number: (L().looks.reduce((m, x) => Math.max(m, Number(x.number) || 0), 0) + 1), name, light: data() };
+          L().looks.push(look); markDirty(); closeModal();
+          if (ui.tab === 'palettes') renderPalCols();
+          log(`Stored look “${name}”`); toast(`Stored “${name}” in the Looks library`);
+        }
       };
-      if (group) $('#rcTl', root).onclick = () => {
-        const cue = makeCue('light', { name: $('#rcName', root).value || 'Look', light: data(), preWait: Math.max(0, Math.round((tlTime || 0) * 100) / 100) });
-        group.children.push(cue);
-        const master = ShowEngine.findMasterCue(group, resolvePath);
-        group.children.sort((a, b) => (a === master ? -1 : b === master ? 1 : (a.atAudioEnd ? 1e9 : Number(a.preWait) || 0) - (b.atAudioEnd ? 1e9 : Number(b.preWait) || 0)));
-        state.collapsed.delete(group.id); markDirty(); select(cue.id); closeModal(); log(`Recorded “${cue.name}” at ${fmtT(cue.preWait)} in ${group.number || group.name}`); toast(`Recorded “${cue.name}” at ${fmtT(cue.preWait)} in ${group.number || group.name}`);
-      };
-      if (existing) {
-        $('#rcMerge', root).onclick = () => { const d = data(); lighting.mergeLight(existing.light = existing.light || emptyLight(), d); markDirty(); renderList(); renderInspector(); closeModal(); log(`Updated “${existing.name}”`); toast(`Updated “${existing.name}”`); };
-        $('#rcReplace', root).onclick = () => { const d = data(); existing.light = { ...existing.light, groups: d.groups, fixtures: d.fixtures, fx: d.fx }; markDirty(); renderList(); renderInspector(); closeModal(); log(`Replaced “${existing.name}”`); toast(`Replaced “${existing.name}”`); };
-      }
     });
+  }
+  // ---------- Looks library ----------
+  function lookToCue(look) {
+    const cue = makeCue('light', { name: look.name, light: JSON.parse(JSON.stringify(look.light)) });
+    const sel = topOf(state.selectedId), Lst = activeList();
+    const i = sel && Lst.cues.includes(sel) ? Lst.cues.indexOf(sel) + 1 : Lst.cues.length;
+    Lst.cues.splice(i, 0, cue); markDirty(); select(cue.id);
+    log(`Added look “${look.name}” as a cue`); toast(`Added “${look.name}” to ${Lst.name}`);
+  }
+  function lookMenu(look) {
+    const empty = !lighting.prog.size && !lighting.progFx.size;
+    return [
+      { header: `Look ${look.number ?? ''} · ${look.name}` },
+      { label: 'Load into programmer', action: () => { lighting.progMergeLight(look.light); toast(`Loaded “${look.name}”`); } },
+      { label: 'Add to the cue list (after the selected cue)', action: () => lookToCue(look) },
+      '-',
+      { label: 'Update: merge the programmer in', disabled: empty, action: () => { lighting.mergeLight(look.light, lighting.progToLight(false)); markDirty(); toast(`Updated “${look.name}”`); } },
+      { label: 'Replace with the programmer', disabled: empty, action: () => { const d = lighting.progToLight(false); look.light = { ...look.light, groups: d.groups, fixtures: d.fixtures, fx: d.fx }; markDirty(); toast(`Replaced “${look.name}”`); } },
+      { label: 'Rename…', action: () => { ui.palEdit = { type: 'look', id: look.id }; renderPalettes(); const n = $('#palSideBody input'); if (n) { n.focus(); n.select(); } } },
+      '-',
+      { label: 'Delete', danger: true, action: () => { if (!confirm(`Delete look “${look.name}”? Cues made from it keep their own copy.`)) return; L().looks.splice(L().looks.indexOf(look), 1); if (ui.palEdit && ui.palEdit.id === look.id) ui.palEdit = null; markDirty(); renderPalettes(); } }
+    ];
   }
   function fmtT(t) { const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + s.toFixed(1).padStart(4, '0'); }
   function recordPaletteDialog(kind) {
@@ -586,6 +667,17 @@
       const rec = btn('+ Record', () => recordPaletteDialog(kind)); rec.className = 'tile add'; tiles.appendChild(rec);
       root.appendChild(col);
     }
+    const lookcol = el('<div class="palcol"><div class="palcol-h"><span>Looks</span></div><div class="tiles"></div></div>');
+    const lt = lookcol.querySelector('.tiles');
+    for (const look of [...L().looks].sort((a, b) => (a.number || 0) - (b.number || 0))) {
+      const t = el(`<button class="tile look" title="${esc(look.name)} · ${esc(lightSummary(look.light))}. Click to load into the programmer · right-click for more"><span class="tnum">${esc(look.number ?? '')}</span><span class="tname">${esc(look.name)}</span></button>`);
+      t.onclick = (e) => { if (ui.palEditMode || e.altKey) { ui.palEdit = { type: 'look', id: look.id }; renderPalettes(); } else { lighting.progMergeLight(look.light); toast(`Loaded “${look.name}”`); } };
+      t.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); ContextMenu.show(e.clientX, e.clientY, lookMenu(look)); };
+      if (ui.palEdit && ui.palEdit.id === look.id) t.classList.add('editing');
+      lt.appendChild(t);
+    }
+    const addLook = btn('+ Store', () => recordCueDialog({ to: 'look' })); addLook.className = 'tile add'; addLook.title = 'Store the programmer as a look'; lt.appendChild(addLook);
+    root.appendChild(lookcol);
     const fxcol = el('<div class="palcol"><div class="palcol-h"><span>FX</span></div><div class="tiles"></div></div>');
     const ft = fxcol.querySelector('.tiles');
     for (const fx of L().fx) {
@@ -647,6 +739,19 @@
     const head = el('<div class="paledit-head"></div>');
     head.appendChild(btn('✓ Done editing', () => { ui.palEdit = null; renderPalettes(); }));
     box.appendChild(head);
+    if (pe.type === 'look') {
+      const look = L().looks.find((x) => x.id === pe.id); if (!look) { ui.palEdit = null; return renderPalEditor(); }
+      box.appendChild(el('<h3>Look</h3>'));
+      const r = el('<div class="row2"></div>');
+      r.appendChild(field('Number', bindInput(look, 'number', { type: 'number', after: () => renderPalettesSoon() })));
+      r.appendChild(field('Name', bindInput(look, 'name', { after: () => renderPalettesSoon() })));
+      box.appendChild(r);
+      box.appendChild(el(`<div class="help">${esc(lightSummary(look.light))}. Loading a look adds it to the programmer; adding it to the cue list makes a copy, so the cue keeps its values if the look changes.</div>`));
+      const row = el('<div class="btnrow wrap"></div>');
+      for (const it of lookMenu(look).filter((x) => x && x !== '-' && !x.header)) { const b = btn(it.label, it.action, it.danger ? 'danger-text' : ''); b.disabled = !!it.disabled; row.appendChild(b); }
+      box.appendChild(row);
+      return;
+    }
     if (pe.type === 'pal') {
       const pal = lighting.palette(pe.id); if (!pal) { ui.palEdit = null; return renderPalEditor(); }
       box.appendChild(el(`<h3>${KIND_LABEL[pal.kind]} palette</h3>`));
@@ -693,11 +798,11 @@
         box.appendChild(field('Between colours', bindInput(fx, 'colourMode', { type: 'select', after: () => lighting.retuneFx(fx.id), options: [['step', 'Snap'], ['fade', 'Fade']] })));
       }
       const setFx = (key) => (v) => { fx[key] = v; markDirty(); lighting.retuneFx(fx.id); };
-      const keys = [...FX_KEYS.map(([k, l, o]) => [k, k === 'spread' ? 'Spread (across fixtures)' : k === 'wings' ? 'Wings (mirror groups)' : l, o])];
+      const keys = [...FX_KEYS.map(([k, l, o]) => [k, k === 'spread' ? 'Spread (across fixtures)' : k === 'wings' ? 'Wings (mirror groups)' : k === 'groups' ? 'Fan over (fixtures per repeat)' : k === 'blocks' ? 'Blocks (fixtures moving together)' : l, o])];
       if (fx.kind !== 'position' && fx.kind !== 'colour') keys.push(['duty', 'Duty (square wave)', { min: 0.05, max: 0.95, step: 0.01, unit: '', def: 0.5 }]);
       for (const [k, label, o] of keys) box.appendChild(numSlider(label, { ...o, value: fx[k] ?? o.def, onchange: setFx(k) }));
       box.appendChild(field('Direction', bindInput(fx, 'dir', { type: 'select', options: [['1', 'Forward'], ['-1', 'Reverse']], after: () => { fx.dir = Number(fx.dir); lighting.retuneFx(fx.id); } })));
-      box.appendChild(el('<div class="help"><b>Fanning:</b> Spread offsets each fixture along the effect – 0 = all in step, 180 = alternate fixtures opposite, 360 = evenly spaced (a chase or a wave). Wings mirrors the spread from the centre (2 = both halves move out from the middle). Changes apply to every cue that uses this FX.</div>'));
+      box.appendChild(el('<div class="help"><b>Fanning</b> works in selection order, and only counts the fixtures this FX can move (a circle on pars and movers spaces just the movers). <b>Spread</b> 360° spaces the fixtures evenly over one cycle (4 fixtures = 0°, 90°, 180°, 270°); 0 = all in step; 180 = alternate. <b>Fan over</b> repeats the pattern every N fixtures (8 fixtures fanned over 4 = two sets of 4). <b>Blocks</b> moves N neighbours together. <b>Wings</b> mirrors from the centre. Changes apply to every cue that uses this FX.</div>'));
       const row = el('<div class="btnrow"></div>');
       row.append(btn('Run on selection', () => lighting.progFxApply(fx.id, ui.fxOver)), btn('Duplicate', () => { const c = { ...JSON.parse(JSON.stringify(fx)), id: nid('fx'), name: fx.name + ' copy' }; L().fx.push(c); markDirty(); ui.palEdit = { type: 'fx', id: c.id }; renderPalettes(); }),
         btn('Delete', () => { if (!confirm(`Delete FX “${fx.name}”? Cues keep a copy of its settings.`)) return; L().fx.splice(L().fx.indexOf(fx), 1); ui.palEdit = null; markDirty(); renderPalettes(); }, 'danger-text'));
@@ -767,7 +872,78 @@
   }
 
   // ---------- patch screen ----------
-  function renderPatch() { renderPatchTable(); renderPatchSide(); }
+  function renderPatch() { renderPatchTable(); renderPatchGrid(); renderPatchSide(); }
+  // ---------- patch grid: each universe's 512 channels and what is patched on them ----------
+  function typeHue(inf) { let h = 0; for (const ch of lighting.typeKey(inf)) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; }
+  function renderPatchGrid() {
+    const grid = $('#patchGrid'); if (!grid) return;
+    const isGrid = ui.patchView === 'grid';
+    grid.classList.toggle('hidden', !isGrid);
+    $('#patchTable').classList.toggle('hidden', isGrid);
+    $('#patchViewList').classList.toggle('on', !isGrid); $('#patchViewGrid').classList.toggle('on', isGrid);
+    if (!isGrid) { grid.innerHTML = ''; return; }
+    const unis = [...new Set([...lighting.universes(), ...L().outputs.map((o) => Number(o.universe) || 1)])].sort((a, b) => a - b);
+    if (!unis.length) unis.push(1);
+    const bad = lighting.conflicts();
+    let html = '';
+    for (const u of unis) {
+      const cells = Array.from({ length: 512 }, () => []);
+      for (const [fid, inf] of lighting.info) {
+        if (inf.uni !== u || !inf.mode) continue;
+        const a0 = (Number(inf.fix.address) || 1) - 1;
+        for (let k = 0; k < inf.mode.footprint; k++) if (a0 + k < 512) cells[a0 + k].push([fid, inf, k]);
+      }
+      const used = cells.filter((c) => c.length).length;
+      html += `<div class="pg-uni"><div class="pg-head">Universe ${u}<span class="help">${used} of 512 channels used</span></div><div class="pg-cells">`;
+      cells.forEach((list, i) => {
+        if (!list.length) { html += `<div class="pg-cell free" data-u="${u}" data-a="${i + 1}"><span class="pg-n">${i + 1}</span></div>`; return; }
+        const [fid, inf, k] = list[0];
+        const clash = list.length > 1 || bad.has(fid);
+        const sel = ui.patchSel.includes(fid);
+        const first = k === 0 || i % 32 === 0;
+        const left = Math.min(inf.mode.footprint - k, 32 - (i % 32));
+        const f = inf.fix;
+        const tip = list.map(([id, x, kk]) => `${x.fix.fid} ${x.fix.name || ''} · ${typeName(x)} · channel ${kk + 1} of ${x.mode.footprint}`).join('\n');
+        html += `<div class="pg-cell used ${clash ? 'clash' : ''} ${sel ? 'sel' : ''} ${k === 0 ? 'start' : ''}" data-id="${fid}" data-u="${u}" data-a="${i + 1}" title="${esc(i + 1 + ': ' + tip)}" style="--h:${typeHue(inf)}">`
+          + (first ? `<span class="pg-lab" style="width:calc(${left} * var(--cw) - 6px)"><b>${esc(f.fid ?? '')}</b> ${esc(f.name || '')}</span>` : '') + '</div>';
+      });
+      html += '</div></div>';
+    }
+    grid.innerHTML = html + '<div class="help pg-help">Click a fixture to select it (Cmd/Ctrl-click to add). Right-click an empty channel to move the selected fixtures there. Red channels are patched twice.</div>';
+  }
+  function patchGridEvents() {
+    const grid = $('#patchGrid');
+    grid.addEventListener('click', (e) => {
+      const c = e.target.closest('.pg-cell'); if (!c) return;
+      const id = c.dataset.id;
+      if (!id) { if (!(e.metaKey || e.ctrlKey)) ui.patchSel = []; }
+      else if (e.metaKey || e.ctrlKey || e.shiftKey) { const i = ui.patchSel.indexOf(id); if (i >= 0) ui.patchSel.splice(i, 1); else ui.patchSel.push(id); }
+      else ui.patchSel = [id];
+      renderPatch();
+    });
+    grid.addEventListener('contextmenu', (e) => {
+      const c = e.target.closest('.pg-cell'); if (!c) return;
+      e.preventDefault(); e.stopPropagation();
+      const u = Number(c.dataset.u), a = Number(c.dataset.a);
+      if (c.dataset.id && !ui.patchSel.includes(c.dataset.id)) { ui.patchSel = [c.dataset.id]; renderPatch(); }
+      const sel = ui.patchSel.map((id) => lighting.fixture(id)).filter(Boolean);
+      const items = [{ header: `Universe ${u}, channel ${a}` }];
+      if (sel.length) {
+        const total = sel.reduce((n, f) => n + ((lighting.info.get(f.id) || {}).mode || { footprint: 1 }).footprint, 0);
+        items.push({ label: `Move ${sel.length === 1 ? sel[0].name || 'fixture ' + sel[0].fid : sel.length + ' fixtures'} to ${u}.${a}`, disabled: a + total - 1 > 512, action: () => {
+          let addr = a;
+          for (const f of [...sel].sort((x, y) => (Number(x.fid) || 0) - (Number(y.fid) || 0))) { const inf = lighting.info.get(f.id); f.universe = u; f.address = addr; addr += inf && inf.mode ? inf.mode.footprint : 1; }
+          changed('patch'); renderPatch(); toast(`Moved to ${u}.${a}`);
+        } });
+        items.push({ label: 'Re-address…', action: () => readdress(sel) });
+        items.push({ label: 'Deselect', action: () => { ui.patchSel = []; renderPatch(); } });
+      } else items.push({ label: 'Add fixtures…', action: addFixturesDialog });
+      ContextMenu.show(e.clientX, e.clientY, items);
+    });
+    const setView = (v) => { ui.patchView = v; try { localStorage.setItem('showcue.patchView', v); } catch (err) {} renderPatch(); };
+    $('#patchViewList').onclick = () => setView('list');
+    $('#patchViewGrid').onclick = () => setView('grid');
+  }
   function renderPatchTable() {
     const body = $('#patchBody'); if (!body) return;
     const bad = lighting.conflicts();
@@ -888,6 +1064,7 @@
     $('#patchCustom').onclick = () => profileEditor(null);
     $('#patchAll').onclick = () => { ui.patchSel = L().fixtures.map((f) => f.id); renderPatch(); };
     $('#patchAuto').onclick = autoSetupDialog;
+    patchGridEvents();
   }
   function deleteFixtures(sel) {
     if (!confirm(`Delete ${sel.length} fixture(s)? Cues and palettes lose their values for them.`)) return;
@@ -1186,7 +1363,8 @@
     b.append(
       btn('Load into programmer', () => { lighting.loadLightToProgrammer(lt); setTab('programmer'); log(`Loaded “${c.name}” into the programmer`); }),
       btn('Update (merge programmer)', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } lighting.mergeLight(lt, lighting.progToLight(false)); markDirty(); renderInspector(); renderList(); log(`Updated “${c.name}”`); }),
-      btn('Replace with programmer', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } const d = lighting.progToLight(false); lt.groups = d.groups; lt.fixtures = d.fixtures; lt.fx = d.fx; markDirty(); renderInspector(); renderList(); log(`Replaced “${c.name}”`); })
+      btn('Replace with programmer', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } const d = lighting.progToLight(false); lt.groups = d.groups; lt.fixtures = d.fixtures; lt.fx = d.fx; markDirty(); renderInspector(); renderList(); log(`Replaced “${c.name}”`); }),
+      btn('Save to Looks library', () => { const look = { id: nid('look'), number: (L().looks.reduce((m, x) => Math.max(m, Number(x.number) || 0), 0) + 1), name: c.name || 'Look', light: JSON.parse(JSON.stringify(lt)) }; L().looks.push(look); markDirty(); toast(`Stored “${look.name}” in the Looks library`); })
     );
     ins.appendChild(b);
   }
@@ -1195,12 +1373,20 @@
   function handleKey(e) {
     if (ui.tab !== 'programmer' && ui.tab !== 'palettes') return false;
     const k = e.key.toLowerCase();
-    if (k === 'c' && !e.metaKey && !e.ctrlKey) { lighting.progClear(); log('Programmer cleared'); toast('Programmer cleared'); return true; }
+    if (k === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey) { clearPress('C key'); return true; }
     if (k === 'l' && !e.metaKey && !e.ctrlKey) { lighting.locate(); return true; }
     if (k === 'r' && !e.metaKey && !e.ctrlKey) { recordCueDialog(); return true; }
     if (k === ']' ) { stepSel(1); return true; }
     if (k === '[') { stepSel(-1); return true; }
     return false;
+  }
+
+  // ---------- Clear, like a console: first press clears the selection, the next clears the programmer ----------
+  let lastClear = 0;
+  function clearPress(src) {
+    const t = performance.now(), quick = t - lastClear < 450; lastClear = t;
+    if (lighting.selection.length && !quick) { lighting.select([]); toast('Selection cleared – Clear again (or double-click) clears the programmer'); return; }
+    lighting.select([]); lighting.progClear(); log(`Programmer cleared (${src})`); toast('Programmer cleared');
   }
 
   // ---------- init ----------
@@ -1211,9 +1397,9 @@
     plotCanvas = $('#plotCanvas'); plotCtx = plotCanvas.getContext('2d');
     plotEvents(); patchEvents();
     new ResizeObserver(requestPlot).observe(plotCanvas);
-    $('#progClear').onclick = () => { lighting.progClear(); log('Programmer cleared'); toast('Programmer cleared'); };
+    $('#progClear').onclick = () => clearPress('Clear button');
     $('#progLocate').onclick = () => lighting.locate();
-    $('#progRecord').onclick = recordCueDialog;
+    $('#progRecord').onclick = () => recordCueDialog();
     $('#progRecPal').onclick = () => recordPaletteDialog(ui.feat === 'fx' || ui.feat === 'raw' ? 'all' : ui.feat);
     $('#progBlind').onclick = () => { lighting.blind = !lighting.blind; renderSelBar(); log(lighting.blind ? 'Blind: the plot shows your programming, the rig keeps playing the cues' : 'Programmer live on the rig'); };
     $('#progDmx').onclick = async () => {
@@ -1229,10 +1415,10 @@
     $('#selNone').onclick = () => lighting.select([]);
     const gm = $('#progGM'); gm.oninput = () => { lighting.gm = Number(gm.value) / 100; $('#progGMv').textContent = gm.value + '%'; };
     $('#palEditToggle').onclick = () => { ui.palEditMode = !ui.palEditMode; renderPalettes(); };
-    $('#palRecord').onclick = recordCueDialog;
+    $('#palRecord').onclick = () => recordCueDialog();
     $('#palRecPal').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); ContextMenu.show(r.left, r.top - 4 - 5 * 30, ['intensity', 'colour', 'position', 'beam', 'all'].map((k) => ({ label: k === 'all' ? 'Preset (everything)' : KIND_LABEL[k] + ' palette', action: () => recordPaletteDialog(k) }))); };
     $('#palLocate').onclick = () => lighting.locate();
-    $('#palClear').onclick = () => { lighting.progClear(); log('Programmer cleared'); toast('Programmer cleared'); };
+    $('#palClear').onclick = () => clearPress('Clear button');
     $('#palBlind').onclick = () => $('#progBlind').click();
     $('#palAuto').onclick = autoSetupDialog;
     lighting.onChange((what) => {

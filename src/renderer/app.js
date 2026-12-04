@@ -1477,15 +1477,37 @@ async function openSettings() {
   const s = state.settings;
   const sh = state.show.settings;
   const ips = info.ips.map((i) => `<code>${esc(i.address)}</code> (${esc(i.name)})`).join(', ') || 'no network';
+  const tab0 = openSettings.lastTab || 'general';
   openModal(`
-    <h2>Settings & outputs</h2>
-    <h4>This computer</h4>
+    <h2>Settings</h2>
+    <nav class="set-tabs">${[['general', 'General'], ['audio', 'Audio'], ['video', 'Video'], ['lighting', 'Lighting'], ['control', 'Control & OSC'], ['link', 'Main & backup']].map(([k, l]) => `<button data-set="${k}" class="${k === tab0 ? 'on' : ''}">${l}</button>`).join('')}</nav>
+    <div class="set-pane" data-pane="general">
+    <h4>This show</h4>
+    <div class="field"><label>Show title</label><input id="setTitle" value="${esc(state.show.title)}"></div>
+    <div class="row2">
+      <div class="field"><label>GO double-press guard (s)</label><input id="setGuard" type="number" step="0.1" value="${sh.goGuard}"></div>
+      <div class="field"><label>Panic fade (s)</label><input id="setPanic" type="number" step="0.1" value="${sh.panicFade}"></div>
+    </div>
+    <h4>Show files</h4>
+    <div class="row2">
+      <div class="field"><label>Autosave the show file every (minutes, 0 = off)</label><input id="setAutosave" type="number" min="0" step="1" value="${Number(s.autosaveMinutes ?? 1)}"></div>
+      <div class="help" style="align-self:end">Unsaved changes are also kept every 15 s for crash recovery, and every save keeps the previous version in a <i>ShowCue Backups</i> folder next to the show (File › Restore from Backup…). Autosave waits while cues are running or in Show mode.</div>
+    </div>
+    </div>
+    <div class="set-pane" data-pane="audio">
+    <h4>Audio outputs (this computer)</h4>
     <div class="field"><label>Audio outputs (names belong to the show; the device and channels are set on each computer)</label><div id="setAudioOuts"></div><button id="setAudioAdd">+ Add output</button>
     <div class="row2" style="margin-top:6px"><div class="field"><label>If an audio interface is unplugged during the show</label><select id="setAudFb"><option value="silent">Keep its cues running silently; sound returns when it’s plugged back in</option><option value="default">Play through this computer’s own output until it’s back</option></select></div><div></div></div>
     <div class="help">Each audio or video cue picks one of these. E.g. <i>Main</i> → TF USB 1–2, <i>Video sound</i> → 3–4, <i>MC sting</i> → 5 (mono). Channel pairs beyond 1–2 need a multichannel interface.</div></div>
+    </div>
+    <div class="set-pane" data-pane="video">
+    <h4>Screens (this computer)</h4>
     <div class="field"><label>Video / slide screens (video cues choose which of these they go to)</label><div id="setScreens"></div>
       <div class="help">A screen can be a display (HDMI, DisplayPort, USB-C) or a Blackmagic DeckLink / UltraStudio output (SDI/HDMI) – choose the video format the projector or switcher expects. ${dli.available ? `Desktop Video ${esc(dli.version || '')} · ${dli.devices.length} DeckLink output${dli.devices.length === 1 ? '' : 's'} found.${dli.warning ? ' ' + esc(dli.warning) : ''}` : `DeckLink: ${esc(dli.reason)}`}</div></div>
-    <div id="setLink"></div>
+    </div>
+    <div class="set-pane" data-pane="lighting"><div id="setLighting"></div></div>
+    <div class="set-pane" data-pane="control">
+    <h4>Incoming control (this computer)</h4>
     <div class="row2">
       <div class="field"><label>OSC in port (Companion → ShowCue)</label><input id="setOscPort" type="number" value="${s.oscInPort}"></div>
       <div class="field"><label>&nbsp;</label><div class="check"><input type="checkbox" id="setOscOn" ${s.oscInEnabled ? 'checked' : ''}><label for="setOscOn">Listen for OSC commands</label></div></div>
@@ -1495,22 +1517,16 @@ async function openSettings() {
       <div class="field"><label>&nbsp;</label><div class="check"><input type="checkbox" id="setCtlOn" ${s.controlEnabled !== false ? 'checked' : ''}><label for="setCtlOn">Allow the ShowCue Companion module to connect</label></div></div>
     </div>
     <div class="help">This computer’s address: ${ips}. In Companion, add the <b>ShowCue</b> connection and enter that address – it finds your cue lists, cues and buttons and offers ready-made buttons. (Or use a <b>Generic OSC</b> connection to the OSC port. <span class="link" id="setOscHelp">List of commands</span>)</div>
-    <h4>This show</h4>
-    <div class="field"><label>Show title</label><input id="setTitle" value="${esc(state.show.title)}"></div>
-    <div class="row2">
-      <div class="field"><label>GO double-press guard (s)</label><input id="setGuard" type="number" step="0.1" value="${sh.goGuard}"></div>
-      <div class="field"><label>Panic fade (s)</label><input id="setPanic" type="number" step="0.1" value="${sh.panicFade}"></div>
-    </div>
+    <h4>Sending OSC (this show)</h4>
     <div class="field"><label>OSC destinations (name · IP address · port)</label><div id="destList"></div><button id="destAdd">+ Add destination</button>
       <div class="help">Hog 4 PC: turn on OSC input in Setup › Network (or Control Panel › Network), set the port (7001 here), and put the Hog PC’s IP address above.</div></div>
-    <div id="setLighting"></div>
-    <h4>Show files</h4>
-    <div class="row2">
-      <div class="field"><label>Autosave the show file every (minutes, 0 = off)</label><input id="setAutosave" type="number" min="0" step="1" value="${Number(s.autosaveMinutes ?? 1)}"></div>
-      <div class="help" style="align-self:end">Unsaved changes are also kept every 15 s for crash recovery, and every save keeps the previous version in a <i>ShowCue Backups</i> folder next to the show (File › Restore from Backup…). Autosave waits while cues are running or in Show mode.</div>
-    </div>
     <div id="setFeedback"></div>
+    </div>
+    <div class="set-pane" data-pane="link"><div id="setLink"></div></div>
     <div class="modal-actions"><button class="primary" id="setDone">Done</button></div>`, (root) => {
+    const showPane = (k) => { openSettings.lastTab = k; root.querySelectorAll('.set-tabs [data-set]').forEach((b) => b.classList.toggle('on', b.dataset.set === k)); root.querySelectorAll('.set-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== k)); };
+    root.querySelectorAll('.set-tabs [data-set]').forEach((b) => (b.onclick = () => showPane(b.dataset.set)));
+    showPane(tab0);
     LightUI.settingsSection($('#setLighting', root));
     LinkCtl.settingsSection($('#setLink', root));
     Feedback.settingsSection($('#setFeedback', root));
@@ -1729,6 +1745,13 @@ $('#btnMode').onclick = () => setMode(state.mode === 'show' ? 'edit' : 'show');
 $('#btnSettings').onclick = openSettings;
 
 // ---------------- keyboard ----------------
+// Sliders let go of the keyboard when you release them. Otherwise keys meant for something else
+// (arrows, Page Down, Home…) quietly move the last slider you touched: Home sends it to 0.
+document.addEventListener('pointerup', () => { const a = document.activeElement; if (a && a.type === 'range') setTimeout(() => { if (document.activeElement === a) a.blur(); }, 0); }, true);
+document.addEventListener('keydown', (e) => {
+  const a = e.target;
+  if (a && a.type === 'range' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) { e.preventDefault(); a.blur(); }
+}, true);
 document.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
   const typing = ['input', 'textarea', 'select'].includes(tag) && e.target.type !== 'checkbox' && e.target.type !== 'range';

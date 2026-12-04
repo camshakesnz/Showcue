@@ -27,10 +27,10 @@ module.exports = async function (h) {
  const ib=document.querySelector('#palSideBody [data-quick="intensity"] .ns-num'); ib.value='65'; ib.dispatchEvent(new Event('change')); await sleep(300);
  R.dim=Math.round(lighting.progValue('fr0','dimmer')*100); R.red=lighting.prog.get('fr0')['@colour']?1:0;
  // record a cue from this page: stays on the page and shows a confirmation
- document.getElementById('palRecord').click(); await sleep(100); document.getElementById('rcAfter').click(); await sleep(200);
+ document.getElementById('palRecord').click(); await sleep(100); document.getElementById('rcOk').click(); await sleep(200);
  R.cues=state.show.cues.length; R.tab=LightUI.tab; R.toast=(document.getElementById('toast')||{}).textContent;
  // Clear
- document.getElementById('palClear').click(); R.progAfterClear=lighting.prog.size;
+ document.getElementById('palClear').click(); R.selAfterClear1=lighting.selection.length; R.progAfterClear1=lighting.prog.size; document.getElementById('palClear').click(); R.progAfterClear=lighting.prog.size;
  // FX: run Circle on the movers, then type a new speed: it changes without a jump in phase
  const circle=lighting.L.fx.find(f=>f.name==='Circle');
  lighting.select(['mh0','mh1','mh2','mh3']); lighting.progFxApply(circle.id, {}); await sleep(400);
@@ -55,7 +55,7 @@ module.exports = async function (h) {
  R.fxSaved=circle.rate; R.fxLive=inst().def.rate; R.editing=document.getElementById('palEditor').classList.contains('editing');
  document.querySelector('#palSideBody .paledit-head button').click(); document.getElementById('palEditToggle').click();
  // C on this page clears the programmer too
- document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'c',bubbles:true,cancelable:true})); await sleep(50); R.clearKey=lighting.progFx.size+lighting.prog.size;
+ for(let k=0;k<2;k++){document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'c',bubbles:true,cancelable:true})); await sleep(50);} R.clearKey=lighting.progFx.size+lighting.prog.size;
  // Programmer tab FX panel has the same controls
  LightUI.setTab('programmer'); document.querySelector('#featTabs [data-feat="fx"]').click(); await sleep(100);
  R.progFxSliders=document.querySelectorAll('#featPanel .nslider').length;
@@ -72,15 +72,15 @@ module.exports = async function (h) {
   const R = app.json()[0] || {};
   h.check(JSON.stringify(R.groupTiles) === '["All","Front","Back wash"]' && R.sel === 'fr0,fr1,fr2,fr3,fr4,fr5' && R.tileOn === 'Front', `group tiles on the Palettes page select their fixtures (${R.groupTiles})`);
   h.check(R.dim === 65 && R.red === 1, `palette + typed intensity applied to the group (${R.dim}%)`);
-  h.check(R.cues === 1 && R.tab === 'palettes' && /Recorded light cue/.test(R.toast || ''), `Record cue from the Palettes page, stays on the page (${R.toast})`);
-  h.check(R.progAfterClear === 0, 'Clear button empties the programmer');
+  h.check(R.cues === 1 && R.tab === 'palettes' && /Recorded “Look 1” in Main/.test(R.toast || ''), `Record cue from the Palettes page, stays on the page (${R.toast})`);
+  h.check(R.selAfterClear1 === 0 && R.progAfterClear1 > 0 && R.progAfterClear === 0, `Clear: first press deselects (programmer kept: ${R.progAfterClear1} fixtures), second empties the programmer`);
   h.check(R.rate0 === 20 && R.rateShown === '20' && R.unset, 'FX speed shows the running FX’s own value until changed');
   h.check(R.rate1 === 40 && R.phaseJump < 0.002, `typed speed applies live without a jump (phase moved ${R.phaseJump})`);
   h.check(R.rateMax === 600 && R.rateReset === 20 && R.resetShown === '20', `slider drag (${R.rateMax}) and ↺ back to the FX’s own speed (${R.rateReset})`);
   h.check(Math.abs(R.tapRate - 120) < 8, `tap tempo sets the speed (${R.tapRate} BPM)`);
   h.check(R.fxSaved === 33 && R.fxLive === 33 && R.editing, 'editing the FX tile changes the running effect straight away');
-  h.check(R.clearKey === 0, 'C clears the programmer on the Palettes page');
-  h.check(R.progFxSliders === 4, 'Programmer FX panel has the speed / size / spread / wings sliders');
+  h.check(R.clearKey === 0, 'C twice clears the programmer on the Palettes page');
+  h.check(R.progFxSliders === 6, 'Programmer FX panel has the speed / size / spread / wings / fan over / blocks sliders');
   h.check(R.namesBtn && R.hit === 'bk2', `plot names on, and clicking a fixture still selects it (${R.hit})`);
   h.check(!app.errors.length, `no program errors${app.errors.length ? ': ' + app.errors.join(' | ') : ''}`);
 };

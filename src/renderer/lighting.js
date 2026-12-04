@@ -41,6 +41,7 @@
     l.groups = l.groups || [];
     l.palettes = l.palettes || [];
     l.fx = l.fx || defaultFx();
+    l.looks = l.looks || []; // stored looks to reuse: { id, number, name, light }
     l.profiles = l.profiles || {};
     l.outputs = l.outputs || [{ id: nid('o'), universe: 1, protocol: 'artnet', dest: 'broadcast', ip: '', artnet: 0, sacnUniverse: 1, priority: 100, enabled: true }];
     l.plot = l.plot || { w: 1000, h: 600 };
@@ -61,6 +62,31 @@
       case 'random': return hash(cycle, i) > 0.5 ? 1 : 0;
       default: return 0.5 - 0.5 * Math.cos(2 * Math.PI * p);
     }
+  }
+
+  // Where a fixture sits in an effect, MA / Onyx style. Fixtures are taken in selection order:
+  //   wings  – the line is split into mirrored halves (2 = both ends move out from the middle)
+  //   blocks – this many neighbouring fixtures move together as one step
+  //   groups – the pattern repeats every this-many steps ("fan over 4": 8 fixtures = 2 × 4)
+  //   dir    – reverses the order
+  // Returns the step index and the number of steps; spread 360° spaces the steps evenly over one cycle.
+  function fanStep(i, n, d) {
+    let per = n;
+    const wings = Math.max(1, d.wings | 0);
+    if (wings > 1) { per = Math.ceil(n / wings); const w = Math.floor(i / per); i = i % per; if (w % 2) i = per - 1 - i; }
+    const blocks = Math.max(1, d.blocks | 0);
+    let steps = Math.ceil(per / blocks); i = Math.floor(i / blocks);
+    const groups = Math.max(0, d.groups | 0);
+    if (groups > 0 && groups < steps) { i = i % groups; steps = groups; }
+    return { idx: (d.dir || 1) < 0 ? steps - 1 - i : i, nEff: steps };
+  }
+  // Can this fixture take part in this kind of effect? (A circle only counts the movers in a mixed selection.)
+  function fxCan(inf, def) {
+    if (!inf || !def) return false;
+    if (def.kind === 'position') return !!(inf.params.pan || inf.params.tilt);
+    if (def.kind === 'colour') return Object.keys(F.colourToAttrs(inf, { r: 1, g: 0, b: 0 }) || {}).length > 0;
+    if (def.kind === 'beam') return !!inf.params[def.attr || 'zoom'];
+    return F.hasAttr(inf, 'dimmer');
   }
 
   class Lighting {
@@ -208,7 +234,9 @@
       if (light.block || light.clearFx) for (const k of [...this.stageFx.keys()]) { const f = this.info.get(k.split('|')[0]); if (!f || !f.fix.independent) this.stageFx.delete(k); }
       for (const ref of light.fx || []) {
         const def = this.fxDef(ref); if (!def) continue;
-        const fids = this.fxTargets(ref.targets);
+        const all = this.fxTargets(ref.targets);
+        if (ref.stop) { for (const fid of all) this.stageFx.delete(fid + '|' + def.kind); continue; }
+        const fids = all.filter((f) => fxCan(this.info.get(f), def));
         fids.forEach((fid, i) => {
           const key = fid + '|' + def.kind;
           if (ref.stop) this.stageFx.delete(key);
@@ -307,7 +335,8 @@
       const t = this.L.fx.find((x) => x.id === fxId); if (!t) return;
       const ref = { fx: fxId, def: clone(t), over: clone(over || {}), targets: { fixtures: [...fids] } };
       const def = this.fxDef(ref);
-      fids.forEach((fid, i) => this.progFx.set(fid + '|' + def.kind, { ref, def, i, n: fids.length, t0: now() }));
+      const can = fids.filter((f) => fxCan(this.info.get(f), def));
+      can.forEach((fid, i) => this.progFx.set(fid + '|' + def.kind, { ref, def, i, n: can.length, t0: now() }));
       if (def.kind === 'intensity') this.progSetEach((inf) => (this.outputValue(inf.fix.id, 'dimmer') || 0) < 0.05 && this.progValue(inf.fix.id, 'dimmer') === undefined ? { dimmer: 1 } : null, fids);
       this.emit('programmer');
     }
@@ -395,6 +424,26 @@
       dst.fx = [...(dst.fx || []).filter((a) => !(src.fx || []).some((b) => JSON.stringify(a.targets) === JSON.stringify(b.targets) && this.fxDef(a).kind === this.fxDef(b).kind)), ...(src.fx || [])];
       return dst;
     }
+    // Put a look into the programmer on top of what's there (a stored look, or any light cue).
+    progMergeLight(light) {
+      const per = this.expandLight(light);
+      for (const [fid, spec] of per) {
+        const cur = this.prog.get(fid) || {};
+        for (const key of Object.keys(spec)) { // a palette reference replaces that feature's values and vice versa
+          if (key[0] === '@' && KIND_FEATURE[key.slice(1)]) for (const a of FEATURE_ATTRS[KIND_FEATURE[key.slice(1)]]) delete cur[a];
+          else if (key[0] !== '@') delete cur['@' + (F.ATTR_FEATURE[key] || '')];
+        }
+        this.prog.set(fid, { ...cur, ...spec });
+      }
+      for (const ref of light.fx || []) {
+        const def = this.fxDef(ref); if (!def) continue;
+        const fids = this.fxTargets(ref.targets).filter((f) => fxCan(this.info.get(f), def));
+        const r2 = { ...clone(ref), targets: { fixtures: fids } };
+        fids.forEach((fid, i) => this.progFx.set(fid + '|' + def.kind, { ref: r2, def, i, n: fids.length, t0: now() }));
+      }
+      this.selection = [...per.keys()];
+      this.emit('selection'); this.emit('programmer');
+    }
     loadLightToProgrammer(light) {
       this.progClear();
       const per = this.expandLight(light);
@@ -402,7 +451,8 @@
       for (const ref of light.fx || []) {
         const def = this.fxDef(ref); const fids = this.fxTargets(ref.targets);
         const r2 = { ...clone(ref), targets: { fixtures: fids } };
-        fids.forEach((fid, i) => this.progFx.set(fid + '|' + def.kind, { ref: r2, def, i, n: fids.length, t0: now() }));
+        const can = fids.filter((f) => fxCan(this.info.get(f), def));
+        can.forEach((fid, i) => this.progFx.set(fid + '|' + def.kind, { ref: r2, def, i, n: can.length, t0: now() }));
       }
       this.select([...per.keys()]);
       this.emit('programmer');
@@ -498,12 +548,7 @@
     // ---------- frame ----------
     applyFx(inst, vals, inf, t) {
       const d = inst.def; if (!d) return;
-      const n = inst.n || 1;
-      let i = inst.i;
-      const wings = Math.max(1, d.wings | 0);
-      if (wings > 1) { const per = Math.ceil(n / wings); const w = Math.floor(i / per); i = i % per; if (w % 2) i = per - 1 - i; }
-      const nEff = wings > 1 ? Math.ceil(n / wings) : n;
-      const idx = (d.dir || 1) < 0 ? nEff - 1 - i : i;
+        const { idx, nEff } = fanStep(inst.i, inst.n || 1, d);
       const cyc = t * (Number(d.rate) || 60) / 60 + (Number(d.offset) || 0);
       const p0 = cyc - (idx / nEff) * ((Number(d.spread) || 0) / 360);
       const p = ((p0 % 1) + 1) % 1;
@@ -588,5 +633,5 @@
     universes() { return [...new Set([...this.info.values()].map((i) => i.uni))].sort((a, b) => a - b); }
   }
 
-  window.LightingEngine = { Lighting, ensureLighting, emptyLight, defaultFx, nid, KIND_FEATURE };
+  window.LightingEngine = { Lighting, ensureLighting, emptyLight, defaultFx, nid, KIND_FEATURE, fanStep, fxCan };
 })();
