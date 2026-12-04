@@ -25,14 +25,14 @@
         "libraries": ["-ldl", "-lpthread"]
       }],
       ["OS=='win'", {
-        "include_dirs": ["<(INTERMEDIATE_DIR)", "sdk/Win/include"],
+        "include_dirs": ["<(INTERMEDIATE_DIR)", "<(module_root_dir)/sdk/Win/include"],
         "libraries": ["ole32.lib", "oleaut32.lib"],
         "msvs_settings": { "VCCLCompilerTool": { "ExceptionHandling": 1, "AdditionalOptions": ["/std:c++17"] } },
         "actions": [{
           "action_name": "midl_decklink",
           "inputs": ["sdk/Win/include/DeckLinkAPI.idl"],
           "outputs": ["<(INTERMEDIATE_DIR)/DeckLinkAPI_h.h", "<(INTERMEDIATE_DIR)/DeckLinkAPI_i.c"],
-          "action": ["midl", "/nologo", "/env", "x64", "/I", "sdk/Win/include", "/h", "DeckLinkAPI_h.h", "/iid", "DeckLinkAPI_i.c", "/tlb", "DeckLinkAPI.tlb", "/out", "<(INTERMEDIATE_DIR)", "sdk/Win/include/DeckLinkAPI.idl"],
+          "action": ["midl", "/nologo", "/env", "win64", "/I", "<(module_root_dir)/sdk/Win/include", "/h", "DeckLinkAPI_h.h", "/iid", "DeckLinkAPI_i.c", "/tlb", "DeckLinkAPI.tlb", "/out", "<(INTERMEDIATE_DIR)", "<(module_root_dir)/sdk/Win/include/DeckLinkAPI.idl"],
           "process_outputs_as_sources": 1,
           "msvs_cygwin_shell": 0
         }]
