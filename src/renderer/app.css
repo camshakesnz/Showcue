@@ -542,3 +542,5 @@ body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select:
 .sync-grid .check { display: flex; align-items: center; gap: 6px; margin: 4px 0; font-size: 13px; }
 .sync-grid .check input[type=checkbox] { width: auto; }
 .sync-grid select { width: auto; }
+
+.update-cue { background: #4a3a0a; border-color: #ca8a04; color: #fde68a; font-weight: 700; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

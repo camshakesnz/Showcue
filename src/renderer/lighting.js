@@ -460,6 +460,29 @@
       this.selection = [...per.keys()];
       this.emit('selection'); this.emit('programmer');
     }
+    // Copy what fixtures are doing on stage (from the cues that have played, tracking included, and
+    // any FX they're running) into the programmer, to adjust and record. Returns how many fixtures.
+    progGrabStage(fids = this.selection) {
+      let n = 0;
+      const refs = new Map(); // a cue's FX, copied once for all its fixtures
+      for (const fid of fids) {
+        const st = this.stage.get(fid);
+        const spec = { ...(this.prog.get(fid) || {}) };
+        let had = false;
+        if (st) for (const [a, e] of st) {
+          spec[a] = e.to; had = true; // the value it's fading to, if it's mid-fade
+          const feat = F.ATTR_FEATURE[a]; if (feat) delete spec['@' + Object.keys(KIND_FEATURE).find((k) => KIND_FEATURE[k] === feat)];
+        }
+        for (const kind of ['intensity', 'position', 'colour', 'beam']) {
+          const fx = this.stageFx.get(fid + '|' + kind); if (!fx) continue;
+          if (!refs.has(fx.ref)) refs.set(fx.ref, { ...clone(fx.ref), targets: { fixtures: this.fxTargets(fx.ref.targets) } });
+          this.progFx.set(fid + '|' + kind, { ...fx, ref: refs.get(fx.ref) }); had = true;
+        }
+        if (had) { this.prog.set(fid, spec); n++; }
+      }
+      this.emit('programmer');
+      return n;
+    }
     loadLightToProgrammer(light) {
       this.progClear();
       const per = this.expandLight(light);

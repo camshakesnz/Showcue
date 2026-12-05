@@ -1051,6 +1051,10 @@ function cueMenu(id) {
   if (media) items.push({ label: FINDER, disabled: !c.file || state.missing.has(c.id), action: () => window.api.showInFolder(resolvePath(c.file)) });
   if (hasWaveform(topCue)) items.push({ label: 'Show waveform', action: () => showOnTimeline(topCue) });
   if (edit && top && media) items.push({ label: 'Add lighting cues on the timeline…', action: () => { const g = wrapInGroup(c); if (g) showOnTimeline(g); } });
+  if (c.type === 'light' && edit) {
+    items.push({ label: 'Edit in programmer…', action: () => { LightUI.loadCueForEdit(c); LightUI.setTab('programmer'); } });
+    if (LightUI.editCue === c) items.push({ label: 'Update from programmer', action: () => LightUI.updateEditCue('merge') });
+  }
   if (c.type === 'group') items.push({ label: state.collapsed.has(c.id) ? 'Expand' : 'Collapse', action: () => { state.collapsed.has(c.id) ? state.collapsed.delete(c.id) : state.collapsed.add(c.id); renderList(); } });
   if (edit) {
     items.push('-');

@@ -376,6 +376,8 @@
     if (!L().groups.length) bar.appendChild(el('<span class="help">Make groups on the Patch tab.</span>'));
   }
   function renderSelBar() {
+    const ec = editCue();
+    for (const b of [$('#progUpdate'), $('#palUpdate')]) if (b) { b.classList.toggle('hidden', !ec); if (ec) { b.textContent = `Update ${ec.number || ''} “${ec.name}”`.replace('  ', ' '); } }
     const s = $('#selInfo'); if (s) s.textContent = selectionText() + (lighting.prog.size ? ` · programmer: ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'}` : '');
     for (const bl of [$('#progBlind'), $('#palBlind')]) if (bl) { bl.classList.toggle('on', lighting.blind); bl.textContent = lighting.blind ? 'Blind ON' : 'Blind'; }
     const dm = $('#progDmx'); if (dm) { const on = !!state.settings.dmxEnabled; dm.classList.toggle('live', on); dm.textContent = on ? 'DMX: LIVE' : 'DMX: OFF'; }
@@ -598,7 +600,7 @@
   }
   function recordCueDialog(opts = {}) {
     if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty – set some values first.'); return; }
-    const existing = selectedLightCue();
+    const existing = editCue() || selectedLightCue();
     const owner = window.Timeline && Timeline.ownerId ? findCue(Timeline.ownerId) : null;
     const group = owner && owner.cue.type === 'group' ? owner.cue : null;
     const tl = window.Timeline && Timeline._tl;
@@ -631,6 +633,7 @@
       for (const id of ['rcList', 'rcPos']) $('#' + id, root).addEventListener('change', () => pick('new'));
       for (const id of ['rcCue', 'rcHow']) { const x = $('#' + id, root); if (x) x.addEventListener('change', () => pick('update')); }
       if (opts.to) pick(opts.to);
+      else if (editCue() && $('#rcCue', root)) { $('#rcCue', root).value = editCue().id; pick('update'); }
       // "after the selected cue" only makes sense in the list the selected cue is in
       const syncPos = () => { const Lst = listById($('#rcList', root).value); const ok = selTop && Lst && Lst.cues.includes(selTop); const p = $('#rcPos', root); p.options[0].disabled = !ok; if (!ok && p.value === 'after') p.value = 'end'; };
       $('#rcList', root).addEventListener('change', syncPos); syncPos();
@@ -1463,7 +1466,7 @@
     ins.appendChild(list);
     const b = el('<div class="btnrow wrap"></div>');
     b.append(
-      btn('Load into programmer', () => { lighting.loadLightToProgrammer(lt); setTab('programmer'); log(`Loaded “${c.name}” into the programmer`); }),
+      btn('Load into programmer', () => { loadCueForEdit(c); setTab('programmer'); }),
       btn('Update (merge programmer)', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } lighting.mergeLight(lt, lighting.progToLight(false)); markDirty(); renderInspector(); renderList(); log(`Updated “${c.name}”`); }),
       btn('Replace with programmer', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } const d = lighting.progToLight(false); lt.groups = d.groups; lt.fixtures = d.fixtures; lt.fx = d.fx; markDirty(); renderInspector(); renderList(); log(`Replaced “${c.name}”`); }),
       btn('Save to Looks library', () => { const look = { id: nid('look'), number: (L().looks.reduce((m, x) => Math.max(m, Number(x.number) || 0), 0) + 1), name: c.name || 'Look', light: JSON.parse(JSON.stringify(lt)) }; L().looks.push(look); markDirty(); toast(`Stored “${look.name}” in the Looks library`); })
@@ -1483,12 +1486,49 @@
     return false;
   }
 
+  // ---------- editing an existing cue: Load into programmer → adjust → Update cue ----------
+  function editCue() { const f = ui.editCue && findCue(ui.editCue); return f && f.cue.type === 'light' ? f.cue : null; }
+  function loadCueForEdit(c) {
+    lighting.loadLightToProgrammer(c.light || emptyLight());
+    ui.editCue = c.id;
+    log(`Loaded “${c.name}” into the programmer`); toast(`Editing “${c.number ? c.number + ' ' : ''}${c.name}” – adjust, then Update cue`);
+    renderSelBar();
+  }
+  function updateEditCue(how = 'merge') {
+    const c = editCue(); if (!c) return;
+    if (!lighting.prog.size && !lighting.progFx.size) { toast('The programmer is empty'); return; }
+    c.light = c.light || emptyLight();
+    if (how === 'replace') { const d = lighting.progToLight(false); c.light = { ...c.light, groups: d.groups, fixtures: d.fixtures, fx: d.fx }; }
+    else lighting.mergeLight(c.light, lighting.progToLight(false));
+    markDirty(); renderList(); renderInspector();
+    const t = `${how === 'replace' ? 'Replaced' : 'Updated'} “${c.number ? c.number + ' ' : ''}${c.name}”`;
+    log(t); toast(t);
+  }
+  function editCueMenu(e) {
+    e.preventDefault(); e.stopPropagation();
+    const c = editCue(); if (!c) return;
+    ContextMenu.show(e.clientX, e.clientY, [
+      { header: `Editing ${c.number ? c.number + ' · ' : ''}${c.name}` },
+      { label: 'Update: merge the programmer in', action: () => updateEditCue('merge') },
+      { label: 'Replace the cue with the programmer', action: () => updateEditCue('replace') },
+      { label: 'Show the cue', action: () => { setTab('cues'); select(c.id, { movePlayhead: false }); } },
+      '-',
+      { label: 'Stop editing this cue', action: () => { ui.editCue = null; renderSelBar(); } }
+    ]);
+  }
+  function grabStage() {
+    if (!lighting.selection.length) { toast('Select the fixtures to grab first'); return; }
+    const n = lighting.progGrabStage();
+    toast(n ? `Grabbed ${n} fixture${n === 1 ? '' : 's'} from stage` : 'Nothing on stage for those fixtures');
+    log(`Grabbed ${n} fixtures from stage`);
+  }
+
   // ---------- Clear, like a console: first press clears the selection, the next clears the programmer ----------
   let lastClear = 0;
   function clearPress(src) {
     const t = performance.now(), quick = t - lastClear < 450; lastClear = t;
     if (lighting.selection.length && !quick) { lighting.select([]); toast('Selection cleared – Clear again (or double-click) clears the programmer'); return; }
-    lighting.select([]); lighting.progClear(); log(`Programmer cleared (${src})`); toast('Programmer cleared');
+    lighting.select([]); lighting.progClear(); ui.editCue = null; renderSelBar(); log(`Programmer cleared (${src})`); toast('Programmer cleared');
   }
 
   // ---------- init ----------
@@ -1518,6 +1558,8 @@
     const gm = $('#progGM'); gm.oninput = () => { lighting.gm = Number(gm.value) / 100; $('#progGMv').textContent = gm.value + '%'; };
     $('#palEditToggle').onclick = () => { ui.palEditMode = !ui.palEditMode; renderPalettes(); };
     $('#palRecord').onclick = () => recordCueDialog();
+    for (const id of ['#progUpdate', '#palUpdate']) { $(id).onclick = () => updateEditCue('merge'); $(id).oncontextmenu = editCueMenu; }
+    $('#progGrab').onclick = grabStage; $('#palGrab').onclick = grabStage;
     $('#palRecPal').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); ContextMenu.show(r.left, r.top - 4 - 5 * 30, ['intensity', 'colour', 'position', 'beam', 'all'].map((k) => ({ label: k === 'all' ? 'Preset (everything)' : KIND_LABEL[k] + ' palette', action: () => recordPaletteDialog(k) }))); };
     $('#palLocate').onclick = () => lighting.locate();
     $('#palClear').onclick = () => clearPress('Clear button');
@@ -1547,5 +1589,5 @@
     });
   }
 
-  window.LightUI = { init, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, get tab() { return ui.tab; } };
+  window.LightUI = { init, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
 })();

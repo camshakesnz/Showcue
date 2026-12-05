@@ -300,11 +300,19 @@ Run it again after re-patching. It updates the palettes it made itself, and it n
 
 ### Light cues
 
+**Adjusting an existing cue:**
+1. Right-click the light cue › **Edit in programmer…** (or **Load into programmer** in its inspector). Its values and FX go into the programmer.
+2. Adjust anything: palettes, levels, FX speed.
+3. Click **Update “cue”** in the record bar. It merges your changes into that cue and leaves the rest of it alone; right-click the button to **replace** the cue instead. **Record** also offers to update the same cue.
+
+Clearing the programmer stops editing the cue. Fire the cue first to see the change in context; the programmer sits on top of what's on stage. Use **Blind** to adjust without the audience seeing.
+
+**Grab from stage:** select fixtures and click **Grab from stage** (just **Grab** on Palettes & FX). It copies what they're doing right now into the programmer, including values tracking in from earlier cues and any FX they're running, so you can tweak what you see and record it into a new cue or update one.
+
 - **Fade:** set one fade time, or separate times for intensity, colour, position and beam.
 - **Tracking:** values stay until a later cue changes them.
 - **Block:** everything not in the cue returns to its default (independents excepted).
 - **Stop earlier FX:** stops effects still running from earlier cues.
-- **Load into programmer:** brings a cue's contents back into the programmer to edit.
 - **Rehearsing in a timeline:** when you jump or start part-way through, every earlier light cue is replayed instantly, so the stage matches that point in the track.
 
 ### Independents (hazers, house lights, practicals)
