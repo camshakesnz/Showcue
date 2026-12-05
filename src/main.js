@@ -14,6 +14,7 @@ const { AppLog } = require('./applog');
 const { Link } = require('./link');
 const decklink = require('./decklink');
 const { ControlApi } = require('./controlapi');
+const { StageDisplay } = require('./stagedisplay');
 const { execFile } = require('child_process');
 const dmx = new DmxOutput();
 
@@ -67,7 +68,11 @@ const defaultSettings = {
   feedback: [],
   defaultTemplate: '',
   controlPort: 53001,
-  controlEnabled: true
+  controlEnabled: true,
+  stageEnabled: false,
+  stagePort: 53080,
+  stagePictures: true,
+  stageWindowDisplay: null
 };
 function loadSettings() {
   try { return { ...defaultSettings, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) }; }
@@ -150,6 +155,35 @@ function sendStatus() {
   if (mainWin) mainWin.webContents.send('status:oscIn', oscInStatus);
 }
 
+// a small JPEG of an output window (monitor, stage display)
+async function grabScreen(w, width) {
+  try {
+    const img = await w.webContents.capturePage(undefined, { stayHidden: true });
+    if (img.isEmpty()) return null;
+    return img.resize({ width: Math.max(80, Math.min(640, width || 240)), quality: 'good' }).toJPEG(70);
+  } catch (err) { return null; }
+}
+let stage = null, stageWin = null;
+function startStage() {
+  stage.start(Number(settings.stagePort) || 53080, !!settings.stageEnabled, { pictures: settings.stagePictures !== false });
+  if (stageWin && !stageWin.isDestroyed() && settings.stageEnabled) setTimeout(() => { if (stageWin && !stageWin.isDestroyed()) stageWin.loadURL(`http://127.0.0.1:${Number(settings.stagePort) || 53080}/`); }, 300);
+}
+// the stage display full screen on a display attached to this computer (null closes it)
+function openStageWindow(displayId) {
+  if (stageWin && !stageWin.isDestroyed()) { stageWin.destroy(); }
+  stageWin = null;
+  settings.stageWindowDisplay = displayId || null; saveSettings();
+  if (!displayId) return;
+  const d = screen.getAllDisplays().find((x) => String(x.id) === String(displayId));
+  if (!d) { logLine('Stage display: that display is not connected'); return; }
+  stageWin = new BrowserWindow({ x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height, frame: false, backgroundColor: '#000000', show: false, title: 'ShowCue stage display', webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+  stageWin.setMenuBarVisibility(false);
+  stageWin.once('ready-to-show', () => { if (stageWin) { stageWin.showInactive(); if (process.platform !== 'linux') stageWin.setFullScreen(true); } });
+  stageWin.on('closed', () => { stageWin = null; });
+  stageWin.loadURL(`http://127.0.0.1:${Number(settings.stagePort) || 53080}/`);
+  logLine(`Stage display window on ${d.label || 'display ' + d.id}`);
+}
+
 function localIPs() {
   const out = [];
   for (const [name, list] of Object.entries(os.networkInterfaces())) {
@@ -227,7 +261,7 @@ function createMainWindow() {
       if (r === 1 && recovery) recovery.clear(appState.showPath);
     }
   });
-  mainWin.on('closed', () => { mainWin = null; for (const w of outWins.values()) w.close(); });
+  mainWin.on('closed', () => { mainWin = null; for (const w of outWins.values()) w.close(); if (stageWin && !stageWin.isDestroyed()) stageWin.destroy(); });
 }
 
 function findDisplay(id) {
@@ -411,6 +445,7 @@ function registerIpc() {
     saveSettings();
     if (before.oscInPort !== settings.oscInPort || before.oscInEnabled !== settings.oscInEnabled) startOscIn();
     if (before.controlPort !== settings.controlPort || before.controlEnabled !== settings.controlEnabled) control.start(Number(settings.controlPort) || 53001, settings.controlEnabled !== false);
+    if (before.stagePort !== settings.stagePort || before.stageEnabled !== settings.stageEnabled || before.stagePictures !== settings.stagePictures) startStage();
     applyDmxSettings();
     return settings;
   });
@@ -593,17 +628,17 @@ function registerIpc() {
     for (const [n, w] of outWins) {
       if (!w || w.isDestroyed()) continue;
       const item = { n };
-      if (opts.video) {
-        try {
-          const img = await w.webContents.capturePage(undefined, { stayHidden: true });
-          if (!img.isEmpty()) item.img = img.resize({ width: Math.max(80, Math.min(480, opts.width || 240)), quality: 'good' }).toJPEG(70).toString('base64');
-        } catch (err) {}
-      }
+      if (opts.video) { const jpeg = await grabScreen(w, opts.width || 240); if (jpeg) item.img = jpeg.toString('base64'); }
       try { item.levels = await w.webContents.executeJavaScript('typeof router !== "undefined" && router.levels ? router.levels() : null', true); } catch (err) {}
       out.push(item);
     }
     return out;
   });
+  // stage display
+  ipcMain.on('stage:state', (e, st) => { if (stage) stage.setState(st); });
+  ipcMain.handle('stage:status', () => ({ ...stage.status, clients: stage.count(), urls: localIPs().map((a) => ({ name: a.name, url: `http://${a.address}:${stage.status.port}/` })), window: !!(stageWin && !stageWin.isDestroyed()) }));
+  ipcMain.handle('stage:window', (e, displayId) => { openStageWindow(displayId); return !!(stageWin && !stageWin.isDestroyed()); });
+  ipcMain.on('shell:url', (e, u) => { if (/^https?:\/\/(127\.0\.0\.1|localhost|\d+\.\d+\.\d+\.\d+)(:\d+)?\//.test(String(u))) shell.openExternal(u); });
   // 'play' goes only to the screens the cue asks for; every other command goes to all screens
   // (each window ignores layers it doesn't have).
   ipcMain.on('output:cmd', (e, cmd) => {
@@ -646,6 +681,11 @@ else {
       log: logLine,
       info: () => ({ version: app.getVersion(), hostname: os.hostname(), role: settings.backupMode ? 'backup' : 'main' })
     });
+    stage = new StageDisplay({ log: logLine, grab: async (width) => {
+      const out = [];
+      for (const [n, w] of outWins) if (w && !w.isDestroyed()) out.push({ n, jpeg: await grabScreen(w, width) });
+      return out;
+    } });
     crashedLastTime = fs.existsSync(lockFile());
     try { fs.writeFileSync(lockFile(), String(process.pid)); } catch (e) {}
     logLine(`---- ShowCue ${app.getVersion()} started on ${os.hostname()}${crashedLastTime ? ' (previous session did not close cleanly)' : ''}`);
@@ -659,6 +699,8 @@ else {
     createMainWindow();
     startOscIn();
     control.start(Number(settings.controlPort) || 53001, settings.controlEnabled !== false);
+    startStage();
+    if (settings.stageEnabled && settings.stageWindowDisplay) setTimeout(() => openStageWindow(settings.stageWindowDisplay), 1500);
     applyDmxSettings();
     // stop the computer and its displays sleeping while ShowCue is open
     sleepBlocker = powerSaveBlocker.start('prevent-display-sleep');
@@ -676,6 +718,6 @@ else {
     });
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', () => { decklink.closeAll(); logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); });
+  app.on('will-quit', () => { if (stage) stage.stop(); if (stageWin && !stageWin.isDestroyed()) stageWin.destroy(); decklink.closeAll(); logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); });
   app.on('child-process-gone', (e, d) => logLine(`process gone: ${d.type} ${d.reason}`));
 }

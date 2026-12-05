@@ -27,6 +27,7 @@ It runs on macOS and Windows.
 - [Pre-show check](#pre-show-check)
 - [Timeline (waveform editor)](#timeline-waveform-editor)
 - [Video and stills](#video-and-stills)
+- [Stage display](#stage-display)
 - [Audio / video sync test](#audio--video-sync-test)
 - [Audio outputs](#audio-outputs)
 - [Button panel](#button-panel)
@@ -181,6 +182,16 @@ Select an audio cue, a video cue or a timeline group, and the timeline under the
 - **Clearing:** use a **Stop** cue set to *All video & slides*, the **Clear video** action, or `/action/clear-video`.
 - **Video sound:** each video cue chooses an audio output under **Sound to**. The sound plays from the lowest-numbered screen the cue is on.
 - **Holding slide or logo:** make a still cue, tick **Button only**, and give it a *Fire / stop (toggle)* button.
+
+## Stage display
+
+A screen for backstage: stage manager, band, presenters, the green room.
+
+- **What it shows:** the time of day; **Now**, with a big count-down (amber under 30 s, red under 10 s), the count-up and a progress bar; everything **Running**, with its kind, where it's going and both timers; **Next**, with the cue's notes; pictures of the video screens (**On screen**); and your **message**.
+- **Where:** turn it on in **Settings › Control & OSC › Stage display**. It's a web page, so any phone, tablet or computer on the show network can open the address shown there (e.g. `http://192.168.1.20:53080/`). On a phone held upright it becomes one scrolling column. It can also go full screen on a display attached to this computer (same section). It can't control anything. The first time, macOS may ask whether ShowCue may accept incoming connections: allow it.
+- **Messages:** the **Stage** button beside Active cues sends a message (typed, or a preset like *Hold please*, *5 minutes*, *Places please*), optionally flashing. From Companion or anything else, use OSC `/stage/message "text"` (add `1` to flash it) and `/stage/clear`.
+- **Light on the computer:** about four small updates a second, and the screen pictures (twice a second, small) only while someone has it open. Add `?screens=0` to the address to leave the pictures out, or turn them off in Settings.
+- **Connection:** if the network drops, the page says so and reconnects by itself.
 
 ## Audio / video sync test
 
@@ -382,6 +393,8 @@ ShowCue listens for OSC over UDP on the **OSC in** port (default 53000). In Bitf
 | `/action/blackout`, `/action/blackout/on`, `/action/blackout/off` | Lighting blackout: toggle, on, off |
 | `/action/release-lights` | Release lighting to defaults |
 | `/action/dmx/on`, `/action/dmx/off` | This machine's DMX output on or off |
+| `/stage/message "text"` | Show a message on the stage display (add `1` to flash it) |
+| `/stage/clear` | Clear the stage display message |
 | `/list/<name or number>/go` | GO the standby cue of that cue list |
 | `/list/<name>/select` | Show that list |
 | `/list/<name>/stop` | Stop the cues from that list |

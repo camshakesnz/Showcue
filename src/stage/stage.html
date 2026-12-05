@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>ShowCue stage display</title>
+<style>
+  :root { --bg: #000; --panel: #0e1013; --line: #22262d; --dim: #8a909c; --text: #f3f4f6; --accent: #38bdf8; --warn: #fbbf24; --bad: #ef4444; --ok: #22c55e; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, system-ui, "Segoe UI", sans-serif; overflow: hidden; }
+  body { display: grid; grid-template-rows: auto 1fr auto; height: 100vh; height: 100dvh; padding: max(1.2vh, env(safe-area-inset-top)) 1.6vw max(1.2vh, env(safe-area-inset-bottom)); gap: 1.2vh; }
+  .num { font-variant-numeric: tabular-nums; }
+  header { display: flex; align-items: baseline; gap: 2vw; }
+  #title { font-size: 2.2vh; color: var(--dim); font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #clock { font-size: 5.5vh; font-weight: 700; letter-spacing: .02em; }
+  #conn { font-size: 1.8vh; color: var(--bad); font-weight: 700; display: none; }
+  body.offline #conn { display: inline; }
+  body.offline main { opacity: .35; }
+  main { display: grid; grid-template-columns: 1.5fr 1fr; gap: 1.6vw; min-height: 0; }
+  body.noscreens main { grid-template-columns: 1.5fr 1fr; }
+  .box { background: var(--panel); border: 1px solid var(--line); border-radius: 1.2vh; padding: 1.4vh 1.4vw; min-height: 0; display: flex; flex-direction: column; }
+  .lab { font-size: 1.6vh; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); font-weight: 700; margin-bottom: .6vh; }
+  .left { display: grid; grid-template-rows: auto 1fr; gap: 1.4vh; min-height: 0; }
+  #nowName { font-size: 4.6vh; font-weight: 700; line-height: 1.12; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .times { display: flex; align-items: flex-end; gap: 3vw; margin-top: .8vh; }
+  #nowRem { font-size: 14vh; font-weight: 800; line-height: .95; letter-spacing: -.01em; }
+  #nowRem.soon { color: var(--warn); } #nowRem.end { color: var(--bad); }
+  .up { font-size: 3.6vh; color: var(--dim); padding-bottom: 1.6vh; }
+  .up b { color: var(--text); font-weight: 700; }
+  .bar { height: 1.2vh; background: #1c2027; border-radius: .6vh; overflow: hidden; margin-top: 1.2vh; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; }
+  #idle { font-size: 3.4vh; color: var(--dim); }
+  #runList { overflow: hidden; display: flex; flex-direction: column; gap: .8vh; }
+  .run { display: grid; grid-template-columns: auto 1fr auto auto; gap: 1.2vw; align-items: center; font-size: 2.6vh; padding: .7vh 0; border-bottom: 1px solid var(--line); }
+  .run .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .run .dest { color: var(--dim); font-size: 1.9vh; margin-left: .8vw; }
+  .run .t { color: var(--dim); }
+  .run .r { font-weight: 700; min-width: 7ch; text-align: right; }
+  .run.paused .r::after { content: ' ❚❚'; color: var(--warn); font-size: 1.8vh; }
+  .kb { font-size: 1.5vh; font-weight: 800; letter-spacing: .08em; padding: .3vh .6vw; border-radius: .5vh; background: #2a2f38; color: #c9ced8; }
+  .kb-audio { background: #14532d; color: #86efac; } .kb-video { background: #1e3a5f; color: #93c5fd; } .kb-light { background: #4a3a0a; color: #fde68a; } .kb-group { background: #3b2a5a; color: #c4b5fd; }
+  .right { display: grid; grid-template-rows: auto 1fr; gap: 1.4vh; min-height: 0; }
+  #nextNum { font-size: 2.6vh; color: var(--accent); font-weight: 700; }
+  #nextName { font-size: 4.2vh; font-weight: 700; line-height: 1.12; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  #nextNotes { font-size: 2.6vh; color: var(--warn); font-weight: 600; margin-top: .8vh; white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+  #screens { display: grid; grid-template-columns: repeat(auto-fit, minmax(28vh, 1fr)); gap: 1vh; align-content: start; overflow: hidden; }
+  .scr figure { margin: 0; }
+  .scr .pic { aspect-ratio: 16 / 9; background: #000; border: 1px solid var(--line); border-radius: .6vh; overflow: hidden; display: flex; align-items: center; justify-content: center; color: #4b5260; font-size: 1.8vh; }
+  .scr img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .scr figcaption { font-size: 1.8vh; color: var(--dim); margin-top: .4vh; }
+  body.noscreens #screensBox { display: none; }
+  body.noscreens .right { grid-template-rows: 1fr; }
+  footer { min-height: 0; }
+  #msg { display: none; background: var(--warn); color: #000; font-size: 6vh; font-weight: 800; text-align: center; padding: 1.2vh 2vw; border-radius: 1.2vh; line-height: 1.1; }
+  #msg.show { display: block; }
+  #msg.flash { animation: flash 1s steps(2, start) infinite; }
+  @keyframes flash { to { background: #000; color: var(--warn); outline: .4vh solid var(--warn); } }
+  /* portrait (phones, tablets on end): one column that scrolls, sized to the screen's width */
+  @media (orientation: portrait) {
+    html, body { overflow: auto; height: auto; }
+    body { display: block; padding: max(2vw, env(safe-area-inset-top)) 3vw max(2vw, env(safe-area-inset-bottom)); }
+    header { margin-bottom: 2vw; } #title { font-size: 3.6vw; } #clock { font-size: 9vw; } #conn { font-size: 3.4vw; }
+    main, .left, .right { display: flex; flex-direction: column; gap: 2.5vw; }
+    main { margin-bottom: 2.5vw; }
+    .box { padding: 3vw 3.5vw; border-radius: 2.5vw; }
+    .lab { font-size: 3vw; margin-bottom: 1vw; }
+    #nowName { font-size: 6.4vw; } #nowRem { font-size: 21vw; } .up { font-size: 5vw; padding-bottom: 3vw; } .bar { height: 2vw; margin-top: 2vw; }
+    #idle { font-size: 5vw; }
+    .run { font-size: 4vw; gap: 2vw; padding: 1.2vw 0; } .run .dest { display: none; } .kb { font-size: 2.6vw; padding: .5vw 1.2vw; }
+    #nextNum { font-size: 4vw; } #nextName { font-size: 6.4vw; } #nextNotes { font-size: 4.3vw; -webkit-line-clamp: 6; }
+    #screens { grid-template-columns: 1fr; } .scr figcaption { font-size: 3.2vw; }
+    #msg { font-size: 8vw; position: sticky; bottom: 2vw; border-radius: 2.5vw; padding: 2vw 3vw; }
+  }
+</style>
+</head>
+<body>
+  <header><div id="title">ShowCue</div><span id="conn">⚠ No connection to ShowCue – retrying…</span><div id="clock" class="num">--:--:--</div></header>
+  <main>
+    <section class="left">
+      <div class="box">
+        <div class="lab">Now</div>
+        <div id="nowWrap"><div id="nowName"></div>
+          <div class="times"><div id="nowRem" class="num"></div><div class="up">up <b id="nowUp" class="num"></b></div></div>
+          <div class="bar"><div id="nowBar"></div></div></div>
+        <div id="idle">Nothing running</div>
+      </div>
+      <div class="box"><div class="lab">Running</div><div id="runList"></div></div>
+    </section>
+    <section class="right">
+      <div class="box"><div class="lab">Next</div><div id="nextNum"></div><div id="nextName"></div><div id="nextNotes"></div></div>
+      <div class="box" id="screensBox"><div class="lab">On screen</div><div id="screens"></div></div>
+    </section>
+  </main>
+  <footer><div id="msg"></div></footer>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+if (q.get('screens') === '0') document.body.classList.add('noscreens');
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function fmt(sec) {
+  if (sec === null || sec === undefined || !isFinite(sec)) return '–:––';
+  sec = Math.max(0, sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+}
+let st = null, got = 0, offset = 0;
+const picT = new Map();
+// times keep counting between updates (paused items don't)
+function live(it) { return it.paused ? it.elapsed : it.elapsed + (performance.now() - got) / 1000; }
+function draw() {
+  const now = Date.now() + offset;
+  $('clock').textContent = new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  if (!st) { requestAnimationFrame(draw); return; }
+  const main = st.running.find((r) => r.id === st.main) || null;
+  $('nowWrap').style.display = main ? '' : 'none';
+  $('idle').style.display = main ? 'none' : '';
+  if (main) {
+    const el = live(main), rem = main.duration !== null ? main.duration - el : null;
+    $('nowName').textContent = (main.number ? main.number + '  ' : '') + main.name;
+    $('nowRem').textContent = rem !== null ? '-' + fmt(Math.ceil(rem)) : fmt(el);
+    $('nowRem').className = 'num' + (rem !== null && rem < 10 ? ' end' : rem !== null && rem < 30 ? ' soon' : '');
+    $('nowUp').textContent = fmt(el);
+    $('nowBar').style.width = main.duration ? Math.min(100, (el / main.duration) * 100) + '%' : '0';
+  }
+  $('runList').innerHTML = st.running.length ? st.running.map((r) => {
+    const el = live(r), rem = r.duration !== null ? r.duration - el : null;
+    return `<div class="run ${r.paused ? 'paused' : ''}"><span class="kb kb-${esc(r.type)}">${esc(r.kind)}</span><span class="nm">${esc((r.number ? r.number + ' ' : '') + r.name)}${r.dest ? `<span class="dest">→ ${esc(r.dest)}</span>` : ''}${r.prewait ? '<span class="dest">pre-wait</span>' : ''}</span><span class="t num">${fmt(el)}</span><span class="r num">${rem !== null ? '-' + fmt(Math.ceil(rem)) : r.loop ? 'loop' : ''}</span></div>`;
+  }).join('') : '<div class="run"><span class="nm" style="color:var(--dim)">–</span></div>';
+  requestAnimationFrame(draw);
+}
+function apply(s) {
+  st = s; got = performance.now();
+  if (s.clock) offset = s.clock - Date.now();
+  $('title').textContent = [s.show, s.list].filter(Boolean).join(' · ') || 'ShowCue';
+  document.title = (s.show ? s.show + ' – ' : '') + 'Stage display';
+  const n = s.next;
+  $('nextNum').textContent = n ? (n.number ? 'Cue ' + n.number : '') : '';
+  $('nextName').textContent = n ? n.name : '— end of list —';
+  $('nextNotes').textContent = n && n.notes ? n.notes : '';
+  const m = $('msg'); m.textContent = s.message || ''; m.classList.toggle('show', !!s.message); m.classList.toggle('flash', !!(s.message && s.flash));
+  // screens
+  const box = $('screens'), want = (s.screens || []);
+  const pics = new Map(s.pics || []);
+  if (box.dataset.k !== JSON.stringify(want)) {
+    box.dataset.k = JSON.stringify(want);
+    box.innerHTML = want.map((w) => `<div class="scr"><figure><div class="pic" data-n="${w.n}"><span>${w.open ? '' : 'closed'}</span></div><figcaption>${w.n} · ${esc(w.name)}</figcaption></figure></div>`).join('');
+    picT.clear();
+  }
+  for (const w of want) {
+    const t = pics.get(w.n), holder = box.querySelector(`.pic[data-n="${w.n}"]`);
+    if (!holder) continue;
+    if (t && t !== picT.get(w.n)) {
+      picT.set(w.n, t);
+      let img = holder.querySelector('img');
+      if (!img) { holder.innerHTML = ''; img = document.createElement('img'); holder.appendChild(img); }
+      img.src = '/screen/' + w.n + '?t=' + t;
+    } else if (!t && !w.open) { holder.innerHTML = '<span>closed</span>'; picT.delete(w.n); }
+  }
+}
+function connect() {
+  const es = new EventSource('/events');
+  es.onmessage = (e) => { document.body.classList.remove('offline'); try { apply(JSON.parse(e.data)); } catch (err) {} };
+  es.onerror = () => { document.body.classList.add('offline'); };
+}
+connect();
+requestAnimationFrame(draw);
+// keep phones and tablets awake while it's open, where the browser allows
+if (navigator.wakeLock) { const lock = () => navigator.wakeLock.request('screen').catch(() => {}); lock(); document.addEventListener('visibilitychange', () => { if (!document.hidden) lock(); }); }
+</script>
+</body>
+</html>

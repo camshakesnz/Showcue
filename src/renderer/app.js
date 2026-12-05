@@ -1577,6 +1577,7 @@ async function openSettings() {
     <div class="field"><label>OSC destinations (name · IP address · port)</label><div id="destList"></div><button id="destAdd">+ Add destination</button>
       <div class="help">Hog 4 PC: turn on OSC input in Setup › Network (or Control Panel › Network), set the port (7001 here), and put the Hog PC’s IP address above.</div></div>
     <div id="setFeedback"></div>
+    <div id="setStage" class="setsync"></div>
     </div>
     <div class="set-pane" data-pane="link"><div id="setLink"></div></div>
     <div class="modal-actions"><button class="primary" id="setDone">Done</button></div>`, (root) => {
@@ -1585,6 +1586,7 @@ async function openSettings() {
     showPane(tab0);
     LightUI.settingsSection($('#setLighting', root));
     SyncTest.settingsSection($('#setSync', root));
+    StageFeed.settingsSection($('#setStage', root));
     LinkCtl.settingsSection($('#setLink', root));
     Feedback.settingsSection($('#setFeedback', root));
     $('#setAutosave', root).onchange = (e) => applySettings({ autosaveMinutes: Math.max(0, Number(e.target.value) || 0) });
@@ -1909,6 +1911,9 @@ window.api.onOscIn(({ address, args, from }) => {
     else log(`Unknown action ${name}`, 'err');
     return;
   }
+  // /stage/message "text" [1 = flash]
+  if (a === '/stage/message') { StageFeed.setMessage(String(args[0] ?? ''), [1, true, '1', 'flash', 'true'].includes(args[1])); return; }
+  if (a === '/stage/clear') { StageFeed.setMessage(''); return; }
   if (a === '/go') go();
   else if (a === '/panic') panic();
   else if (a === '/stop' || a === '/hardStop') stopAll();
@@ -1945,6 +1950,7 @@ window.api.onOscIn(({ address, args, from }) => {
   resetHistory();
   Layout.init();
   Monitor.init();
+  $('#stageBtn').onclick = () => StageFeed.openDialog();
   Timeline.init();
   LightUI.init();
   lighting.rebuild();
