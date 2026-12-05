@@ -27,6 +27,7 @@ It runs on macOS and Windows.
 - [Pre-show check](#pre-show-check)
 - [Timeline (waveform editor)](#timeline-waveform-editor)
 - [Video and stills](#video-and-stills)
+- [Audio / video sync test](#audio--video-sync-test)
 - [Audio outputs](#audio-outputs)
 - [Button panel](#button-panel)
 - [Screens](#screens)
@@ -180,6 +181,15 @@ Select an audio cue, a video cue or a timeline group, and the timeline under the
 - **Clearing:** use a **Stop** cue set to *All video & slides*, the **Clear video** action, or `/action/clear-video`.
 - **Video sound:** each video cue chooses an audio output under **Sound to**. The sound plays from the lowest-numbered screen the cue is on.
 - **Holding slide or logo:** make a still cue, tick **Button only**, and give it a *Fire / stop (toggle)* button.
+
+## Audio / video sync test
+
+**Settings › Video › Audio / video sync test** lines up the projector and the PA.
+
+- **What you get:** the chosen screens show a looping countdown, film-leader style, with a hand sweeping once a second, a milliseconds-to-zero readout, and a full-screen **white flash at zero**. The chosen audio outputs play a **1 kHz beep** at the same instant, with a short quieter pip on each count.
+- **Timing:** both run from the same clock. The beep is sent early by the audio interface's own reported delay, so it leaves the interface on the beat. Any gap you then see and hear comes from the projector, screen processing or the speaker system (or your distance from the speakers, about 3 ms per metre).
+- **Options:** flash every 2–10 s, beep level (it asks before anything louder than −6 dB), and the pips on or off. Change a setting while it runs and it restarts with the new one.
+- **Stopping:** it keeps running while you walk out to the room. Stop it with the button, the red **Sync test running** pill at the top, Stop all or PANIC. It also shows in the monitor, and works on DeckLink outputs too.
 
 ## Audio outputs
 

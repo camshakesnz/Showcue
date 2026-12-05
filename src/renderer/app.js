@@ -850,11 +850,13 @@ function fireByNumber(num, moveAndGo) {
   return false;
 }
 function panic(opts = {}) {
+  if (window.SyncTest && SyncTest.on) SyncTest.stop();
   const fade = Number(state.show.settings.panicFade) || 1.5;
   engine.panic(fade);
   if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'panic', fade });
 }
 function stopAll(opts = {}) {
+  if (window.SyncTest && SyncTest.on) SyncTest.stop();
   engine.stopAll(0); log('Stop all', 'err');
   if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'stopAll' });
 }
@@ -1553,6 +1555,7 @@ async function openSettings() {
     <h4>Screens (this computer)</h4>
     <div class="field"><label>Video / slide screens (video cues choose which of these they go to)</label><div id="setScreens"></div>
       <div class="help">A screen can be a display (HDMI, DisplayPort, USB-C) or a Blackmagic DeckLink / UltraStudio output (SDI/HDMI) – choose the video format the projector or switcher expects. ${dli.available ? `Desktop Video ${esc(dli.version || '')} · ${dli.devices.length} DeckLink output${dli.devices.length === 1 ? '' : 's'} found.${dli.warning ? ' ' + esc(dli.warning) : ''}` : `DeckLink: ${esc(dli.reason)}`}</div></div>
+    <div id="setSync" class="setsync"></div>
     </div>
     <div class="set-pane" data-pane="lighting"><div id="setLighting"></div></div>
     <div class="set-pane" data-pane="control">
@@ -1577,6 +1580,7 @@ async function openSettings() {
     root.querySelectorAll('.set-tabs [data-set]').forEach((b) => (b.onclick = () => showPane(b.dataset.set)));
     showPane(tab0);
     LightUI.settingsSection($('#setLighting', root));
+    SyncTest.settingsSection($('#setSync', root));
     LinkCtl.settingsSection($('#setLink', root));
     Feedback.settingsSection($('#setFeedback', root));
     $('#setAutosave', root).onchange = (e) => applySettings({ autosaveMinutes: Math.max(0, Number(e.target.value) || 0) });

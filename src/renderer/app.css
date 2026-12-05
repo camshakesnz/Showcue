@@ -534,3 +534,11 @@ body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select:
 .mon-scale span { position: absolute; transform: translateX(-50%); }
 .mon-scale span:first-child { transform: none; }
 .mon-scale span:last-child { transform: translateX(-100%); }
+
+/* sync test (Settings › Video) */
+.setsync { margin-top: 16px; padding-top: 6px; border-top: 1px solid var(--line); }
+.sync-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; margin: 8px 0 10px; }
+.sync-grid .sublabel { display: block; font-size: 11px; color: var(--dim); margin-bottom: 4px; }
+.sync-grid .check { display: flex; align-items: center; gap: 6px; margin: 4px 0; font-size: 13px; }
+.sync-grid .check input[type=checkbox] { width: auto; }
+.sync-grid select { width: auto; }
