@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('api', {
   scanMedia: (folder) => ipcRenderer.invoke('media:scan', folder),
   listAudioInFolder: (folder) => ipcRenderer.invoke('media:list-folder', folder),
   showInFolder: (p) => ipcRenderer.send('shell:show', p),
+  monitorGrab: (opts) => ipcRenderer.invoke('monitor:grab', opts),
   copyText: (t) => ipcRenderer.send('clipboard:write', String(t ?? '')),
   showLogFolder: () => ipcRenderer.send('shell:logs'),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch (e) { return file.path || ''; } },

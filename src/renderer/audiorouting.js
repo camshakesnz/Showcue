@@ -66,6 +66,32 @@
       if (!this.map[key]) this.map[key] = cfg || { deviceId: 'default', ch: 1 };
       return this.bus(key);
     }
+    // Levels for the monitor: { busId: [[peak, rms] per channel] }, linear 0..1. The analysers are only
+    // added to a bus the first time something asks, so nothing is spent on meters nobody is looking at.
+    levels(ids) {
+      const out = {};
+      for (const id of ids || [...this.buses.keys()]) {
+        const b = ids ? this.bus(id) : this.buses.get(id);
+        if (!b) continue;
+        if (!b.meter) b.meter = this.makeMeter(b);
+        out[id] = b.meter();
+      }
+      return out;
+    }
+    makeMeter(b) {
+      const ctx = b.ctx, n = b.node.channelCount === 1 ? 1 : 2;
+      const split = ctx.createChannelSplitter(n);
+      b.node.connect(split);
+      const ans = [];
+      for (let i = 0; i < n; i++) { const a = ctx.createAnalyser(); a.fftSize = 1024; a.smoothingTimeConstant = 0; split.connect(a, i); ans.push(a); }
+      const buf = new Float32Array(1024);
+      return () => ans.map((a) => {
+        a.getFloatTimeDomainData(buf);
+        let pk = 0, sq = 0;
+        for (let k = 0; k < buf.length; k++) { const v = buf[k] < 0 ? -buf[k] : buf[k]; if (v > pk) pk = v; sq += v * v; }
+        return [pk, Math.sqrt(sq / buf.length)];
+      });
+    }
     resumeAll() { for (const d of this.devices.values()) if (d.ctx.state !== 'running') d.ctx.resume().catch(() => {}); }
 
     // ---- interface unplugged / plugged back in ----

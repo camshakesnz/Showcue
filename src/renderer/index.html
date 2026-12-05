@@ -114,8 +114,11 @@
   </section>
 
   <section id="active">
-    <div class="active-head"><span>Active cues</span><button id="logToggle" class="mini" title="Show / hide the log">Log<span id="logBadge" class="log-badge hidden"></span></button></div>
-    <div id="activeList"></div>
+    <div class="active-main">
+      <div class="active-head"><span>Active cues</span><span class="ahead-btns"><button id="monToggle" class="mini" title="Show / hide the monitor: screen pictures and audio meters">Monitor</button><button id="logToggle" class="mini" title="Show / hide the log">Log<span id="logBadge" class="log-badge hidden"></span></button></span></div>
+      <div id="activeList"></div>
+    </div>
+    <aside id="monitor" class="monitor hidden"></aside>
   </section>
   <section id="logPanel" class="hidden">
     <div class="active-head"><span>Log</span><span class="log-tools"><button id="logCopy" class="mini" title="Copy the whole log">Copy</button><button id="logClear" class="mini" title="Clear the log on screen (the log file keeps everything)">Clear</button><button id="logHide" class="mini" title="Hide the log">Hide</button></span></div>
@@ -204,6 +207,7 @@
   <script src="safety.js"></script>
 <script src="mediacheck.js"></script>
 <script src="mediatab.js"></script>
+<script src="monitor.js"></script>
 <script src="preshow.js"></script>
 <script src="feedback.js"></script>
 <script src="linkctl.js"></script>

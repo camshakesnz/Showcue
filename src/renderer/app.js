@@ -591,6 +591,7 @@ function renderStandby() {
   const c = state.show.cues[state.playhead];
   $('#standbyName').textContent = c ? `${c.number ? c.number + '  ' : ''}${c.name}` : '— end of list —';
   $('#standbyNotes').textContent = c && c.notes ? c.notes : '';
+  if (window.fitTopBar) fitTopBar();
 }
 
 function renderPills() {
@@ -627,6 +628,52 @@ function renderPills() {
 }
 
 // ---------------- active cues panel ----------------
+// The STANDBY name and notes fit the top bar: the name shrinks (then wraps to two lines) to fit,
+// and the notes scroll. Re-fitted when the cue, the window or the bar's height changes.
+function fitText(el, max, min, lines) {
+  if (!el) return;
+  const box = el.clientWidth; if (!box) return;
+  el.style.whiteSpace = 'nowrap'; el.style.fontSize = max + 'px';
+  let size = max;
+  const floor1 = Math.max(min, Math.round(max * 0.62));
+  while (el.scrollWidth > box + 1 && size > floor1) el.style.fontSize = (--size) + 'px';
+  if (el.scrollWidth <= box + 1 || lines < 2) { el.style.maxHeight = ''; el.title = el.scrollWidth > box + 1 ? el.textContent : ''; return; }
+  el.style.whiteSpace = 'normal';
+  const fits = () => el.scrollHeight <= Math.ceil(size * 1.15 * lines) + 2;
+  while (!fits() && size > min) el.style.fontSize = (--size) + 'px';
+  el.style.maxHeight = Math.ceil(size * 1.15 * lines) + 'px';
+  el.title = fits() ? '' : el.textContent;
+}
+var fitKey = '';
+function fitTopBar(force) {
+  const sb = $('.standby'); if (!sb) return;
+  const h = sb.clientHeight, w = sb.clientWidth;
+  const key = `${h}|${w}|${$('#standbyName').textContent}|${$('#standbyNotes').textContent.length}|${$('#nowName').textContent}`;
+  if (!force && key === fitKey) return;
+  fitKey = key;
+  const hasNotes = !!$('#standbyNotes').textContent.trim();
+  // bigger bar = bigger name; leave room for the notes when there are some
+  const max = Math.max(18, Math.min(64, Math.round((h - 26) * (hasNotes ? 0.42 : 0.62))));
+  fitText($('#standbyName'), max, 13, 2);
+  fitText($('#nowName'), 15, 11, 2);
+}
+window.fitTopBar = fitTopBar;
+try { new ResizeObserver(() => fitTopBar()).observe(document.querySelector('.standby')); } catch (e) {}
+
+// what kind of cue is running, and where it's going (audio output or screens)
+function activeKind(i) {
+  const c = i.cue;
+  if (c.type === 'audio') return [c.playlist ? 'PLAYLIST' : 'AUDIO', outputName(c.output || 'main')];
+  if (c.type === 'video') {
+    const outs = videoOutputs();
+    const scr = (Array.isArray(c.screens) && c.screens.length ? c.screens : [1]).map((n) => (outs[n - 1] && outs[n - 1].name) || 'Screen ' + n).join(' + ');
+    return [c.playlist ? 'SLIDESHOW' : kindOfFile(c.file) === 'image' ? 'STILL' : 'VIDEO', scr];
+  }
+  if (c.type === 'group') return ['TIMELINE', ''];
+  if (c.type === 'light') return ['LIGHT', ''];
+  if (c.type === 'fade') return ['FADE', ''];
+  return [TYPE_LABEL[c.type] || c.type.toUpperCase(), ''];
+}
 function renderActive() {
   const list = engine.instances.filter((i) => i.live && !['osc', 'memo', 'stop'].includes(i.cue.type) && !(i.parent && i.cue.type !== 'audio' && i.cue.type !== 'video'));
   const html = list.map((i) => {
@@ -635,9 +682,10 @@ function renderActive() {
     const pct = Number.isFinite(dur) && dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
     const label = (i.parent ? (i.parent.number ? i.parent.number + ' › ' : '› ') : '') + (i.cue.name || '');
     const rem = Number.isFinite(dur) ? '-' + fmt(Math.max(0, dur - pos)) : '';
+    const [kind, dest] = activeKind(i);
     return `<div data-inst="${i.id}" class="act k-${i.kind} ${i.state === 'prewait' ? 'prewait' : ''} ${i.paused ? 'paused' : ''}">
       <div class="an">${esc(i.parent ? i.parent.cue.number : i.cue.number)}</div>
-      <div class="aname">${esc(label)}${i.state === 'prewait' ? ' (pre-wait)' : ''}</div>
+      <div class="aname"><span class="kb kb-${i.cue.type}">${kind}</span>${esc(label)}${i.state === 'prewait' ? ' (pre-wait)' : ''}${dest ? `<span class="adest">→ ${esc(dest)}</span>` : ''}</div>
       <div class="bar"><div style="width:${pct}%"></div></div>
       <div class="at">${fmt(pos)} ${rem}</div>
       <div><button data-stop="${i.id}">Stop</button></div></div>`;
@@ -658,6 +706,7 @@ function renderActive() {
     $('#nowTime').textContent = '–:––';
     $('#nowTime').classList.remove('ending');
   }
+  fitTopBar();
   $('#btnPause').textContent = engine.paused ? 'Resume all' : 'Pause all';
   $('#clock').textContent = new Date().toTimeString().slice(0, 8);
 }
@@ -1887,6 +1936,7 @@ window.api.onOscIn(({ address, args, from }) => {
   LightingEngine.ensureLighting(state.show);
   resetHistory();
   Layout.init();
+  Monitor.init();
   Timeline.init();
   LightUI.init();
   lighting.rebuild();

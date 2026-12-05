@@ -7,8 +7,11 @@ const Layout = (() => {
   // panel: the element sized; dim: height (bar above it) or width (bar to its left);
   // keep: the flexible neighbour that must keep at least keepMin pixels.
   const PANELS = {
+    // the GO / standby bar: its resize bar sits below it (after)
+    gobar: { sel: '#gobar', dim: 'height', def: 120, min: 116, keep: '.tabpane:not(.hidden)', keepMin: 220, after: true },
     timeline: { sel: '#timeline', dim: 'height', def: 268, min: 110, keep: '#main', keepMin: 110 },
     active: { sel: '#active', dim: 'height', def: 120, min: 56, keep: '#main', keepMin: 110 },
+    monitor: { sel: '#monitor', dim: 'width', def: 440, min: 220, keep: '.active-main', keepMin: 320 },
     log: { sel: '#logPanel', dim: 'height', def: 120, min: 60, keep: '#main', keepMin: 110 },
     inspector: { sel: '#inspector', dim: 'width', def: 380, min: 280, keep: '#listWrap', keepMin: 320 },
     programmer: { sel: '.prog-right', dim: 'width', def: 470, min: 360, keep: '.prog-left', keepMin: 320 },
@@ -33,6 +36,7 @@ const Layout = (() => {
     const p = PANELS[name], el = $(p.sel);
     if (!el) return;
     const v = sizeOf(name);
+    if (!v) { el.style[p.dim] = ''; return; } // natural size
     el.style[p.dim] = v + 'px';
     el.style.flex = '0 0 auto';
     if (p.dim === 'height') { el.style.maxHeight = 'none'; }
@@ -49,7 +53,7 @@ const Layout = (() => {
     saved.panels = {}; saved.cols = {};
     Object.keys(PANELS).forEach(apply); applyCols(); persist(); afterResize();
   }
-  function afterResize() { if (window.Timeline) Timeline.requestDraw(); }
+  function afterResize() { if (window.Timeline) Timeline.requestDraw(); if (window.fitTopBar) fitTopBar(); }
 
   // the most a panel can grow before its flexible neighbour gets too small
   function maxFor(name, cur) {
@@ -67,7 +71,7 @@ const Layout = (() => {
     bar.dataset.split = name;
     bar.title = 'Drag to resize · double-click to reset';
     if (el.classList.contains('edit-only')) bar.classList.add('edit-only');
-    el.parentNode.insertBefore(bar, el);
+    el.parentNode.insertBefore(bar, p.after ? el.nextSibling : el);
     bar.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -78,7 +82,7 @@ const Layout = (() => {
       bar.classList.add('dragging');
       const mv = (ev) => {
         const pos = p.dim === 'height' ? ev.clientY : ev.clientX;
-        const v = Math.min(max, Math.max(p.min, cur - (pos - start)));
+        const v = Math.min(max, Math.max(p.min, p.after ? cur + (pos - start) : cur - (pos - start)));
         saved.panels[name] = Math.round(v); apply(name); afterResize();
       };
       const up = () => {

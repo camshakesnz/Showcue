@@ -121,7 +121,16 @@ A show can have several cue lists, shown as tabs above the cue list. Each list h
 | Cmd/Ctrl+K | Pre-show check |
 | Cmd/Ctrl+1…9 | Switch cue list |
 
-The **STANDBY** box shows the next cue and its notes, so you can use the notes for reminders. The **RUNNING** box counts down the current track.
+The **STANDBY** box shows the next cue and its notes, so you can use the notes for reminders. A long name shrinks to fit, then wraps onto two lines, and long notes scroll. Drag the bar under the top area to make it taller; the name grows with it, which is handy for reading from a distance. The **RUNNING** box counts down the current track.
+
+Timeline groups open and close with their arrow in both modes, so in Show mode you can see what's inside a song.
+
+**Active cues** shows each running cue with its kind (AUDIO, VIDEO, STILL, LIGHT, TIMELINE…) and where it's going: its audio output or screens.
+
+**Monitor** (beside the active cues; the **Monitor** button shows and hides it):
+- A small picture of each video screen, with meters for the sound of the video on it.
+- A level meter for every audio output (left and right, −60 to 0 dB, with a peak hold that turns red at 0 dB).
+- It only runs while you can see it: Cues tab, window visible, panel open. Meters update about 15 times a second, and pictures about 3 times a second at thumbnail size, so it costs very little. Right-click it to turn the pictures off if you want it even lighter.
 
 ShowCue asks before quitting while cues are running or in Show mode. Reload is disabled in the window, because reloading would stop the show.
 

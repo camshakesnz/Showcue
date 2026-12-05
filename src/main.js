@@ -586,6 +586,24 @@ function registerIpc() {
   ipcMain.handle('decklink:status', () => decklink.status());
   ipcMain.handle('output:close', (e, n) => { const w = outWins.get(Number(n) || 1); if (w) w.close(); return true; });
   ipcMain.handle('output:open-list', () => [...outWins.keys()]);
+  // Monitor in the main window: a small picture of each open screen (only when asked, a few times a
+  // second) and the audio levels of the video playing on it.
+  ipcMain.handle('monitor:grab', async (e, opts = {}) => {
+    const out = [];
+    for (const [n, w] of outWins) {
+      if (!w || w.isDestroyed()) continue;
+      const item = { n };
+      if (opts.video) {
+        try {
+          const img = await w.webContents.capturePage(undefined, { stayHidden: true });
+          if (!img.isEmpty()) item.img = img.resize({ width: Math.max(80, Math.min(480, opts.width || 240)), quality: 'good' }).toJPEG(70).toString('base64');
+        } catch (err) {}
+      }
+      try { item.levels = await w.webContents.executeJavaScript('typeof router !== "undefined" && router.levels ? router.levels() : null', true); } catch (err) {}
+      out.push(item);
+    }
+    return out;
+  });
   // 'play' goes only to the screens the cue asks for; every other command goes to all screens
   // (each window ignores layers it doesn't have).
   ipcMain.on('output:cmd', (e, cmd) => {
