@@ -47,6 +47,9 @@ class Instance {
   }
 }
 
+// a video cue's transition; shows saved before transitions existed used the Replace tick-box
+function videoTransition(c) { return ['none', 'dissolve', 'black', 'cut'].includes(c.transition) ? c.transition : c.replace ? 'dissolve' : 'none'; }
+
 // ---------------- Audio ----------------
 class AudioInstance extends Instance {
   start() {
@@ -56,6 +59,7 @@ class AudioInstance extends Instance {
     this.trimStart = Math.max(0, Number(c.start) || 0);
     this.trimEnd = Math.max(0, Number(c.end) || 0);
     this.autoFaded = false;
+    this.fadeOthers();
     if (c.playlist) {
       const folder = this.engine.host.resolvePath(c.file);
       window.api.listAudioInFolder(folder).then((files) => {
@@ -69,6 +73,21 @@ class AudioInstance extends Instance {
     const path = this.engine.host.resolvePath(c.file);
     if (!c.file) { this.engine.log(`${this.label}: no file chosen`, 'err'); this.finish(); return; }
     this.load(path, true);
+  }
+  // "When this starts, fade out other audio": every other running audio cue (on this output, or on
+  // all of them) fades out and stops over the time set. Cues in the same timeline group are left alone.
+  fadeOthers() {
+    const c = this.cue, mode = c.fadeOthers;
+    if (!mode || mode === 'none') return;
+    const t = Number.isFinite(Number(c.fadeOthersTime)) ? Math.max(0, Number(c.fadeOthersTime)) : 2;
+    const out = c.output || 'main';
+    for (const i of this.engine.instances) {
+      if (i === this || !i.live || i.kind !== 'audio' || i.state === 'done' || i.stopping) continue;
+      if (this.parent && (i.parent === this.parent || i === this.parent)) continue;
+      if (mode === 'output' && (i.cue.output || 'main') !== out) continue;
+      i.stopping = true;
+      i.stop(t);
+    }
   }
   load(path, first) {
     const eng = this.engine;
@@ -199,13 +218,22 @@ class VideoInstance extends Instance {
     this.screens = (Array.isArray(c.screens) && c.screens.length ? c.screens : [1]).map(Number).sort();
     this.audioScreen = this.screens[0];
     this.engine.videos.set(this.id, this);
-    // "Replace": take down whatever else is on these screens, crossfading over this cue's fade-in
-    if (c.replace) {
+    // Transition from whatever is already on these screens (picture and its sound):
+    //   none     – layer on top of it
+    //   dissolve – crossfade: it fades out while this fades in, over this cue's fade-in time
+    //   black    – fade through black: it fades out over the fade-in time, then this fades in
+    //   cut      – it goes, this appears, instantly
+    const tr = videoTransition(c);
+    const fadeIn = Math.max(0, Number(c.fadeIn) || 0);
+    let delay = 0, myFade = Number(this.startOffset) > 0 ? 0 : fadeIn;
+    if (tr !== 'none') {
+      const f = tr === 'cut' ? 0 : Math.max(0.05, fadeIn);
+      let replaced = 0;
       for (const v of this.engine.videos.values()) {
         if (v === this || !v.live || !v.screens) continue;
         const overlap = v.screens.filter((n) => this.screens.includes(n));
         if (!overlap.length) continue;
-        const f = Math.max(0.05, Number(c.fadeIn) || 0);
+        replaced++;
         if (overlap.length === v.screens.length) { v.cancelled = true; v.stop(f); }
         else { // keep it on its other screens
           window.api.outputCmd({ op: 'stop', id: v.id, fade: f, screens: overlap });
@@ -213,17 +241,21 @@ class VideoInstance extends Instance {
           if (!v.screens.includes(v.audioScreen)) v.audioScreen = v.screens[0];
         }
       }
+      if (tr === 'cut') myFade = 0;
+      if (tr === 'black' && replaced) delay = f * 1000;
     }
-    this.engine.host.ensureOutput(this.screens).then(() => {
+    this.transitionDelay = delay;
+    const show = () => this.engine.host.ensureOutput(this.screens).then(() => {
       if (this.state === 'done') return;
       window.api.outputCmd({
         op: 'play', id: this.id, kind: this.kind, src: mediaURL(path), screens: this.screens, audioScreen: this.audioScreen, audio: this.engine.host.audioRoute(c.output),
         volume: dbToGain(Math.min(0, Number(c.level) || 0)), opacity: 1,
-        fadeIn: Number(this.startOffset) > 0 ? 0 : Number(c.fadeIn) || 0, loop: !!c.loop, start: Number(c.start) || 0, end: Number(c.end) || 0,
+        fadeIn: myFade, loop: !!c.loop, start: Number(c.start) || 0, end: Number(c.end) || 0,
         offset: Math.max(0, Number(this.startOffset) || 0),
         fit: c.fit || 'contain', holdLastFrame: !!c.holdLastFrame
       });
     });
+    if (delay) this.delayTimer = setTimeout(show, delay); else show();
     if (this.kind === 'image') this.duration = Number(c.imageDuration) > 0 ? Number(c.imageDuration) : NaN;
     else this.pos = Math.max(0, Number(this.startOffset) || 0);
   }
@@ -239,6 +271,12 @@ class VideoInstance extends Instance {
   }
   tick() {
     if (this.kind === 'image' && Number.isFinite(this.duration) && !this.stopping && this.clock.now() >= this.duration) this.stop(Number(this.cue.fadeOut) || 0);
+    // videos: fade out over the last few seconds (sound only when holding the last frame)
+    const fo = Number(this.cue.fadeOut) || 0;
+    if (this.kind === 'video' && fo > 0 && !this.autoFaded && !this.stopping && !this.cue.loop && this.started && Number.isFinite(this.duration)) {
+      const remaining = this.duration - this.position();
+      if (remaining <= fo && remaining > 0) { this.autoFaded = true; this.fadeTo(-60, remaining, false, this.cue.holdLastFrame ? undefined : 0); }
+    }
   }
   hasStarted() { return !!this.started; }
   position() {
@@ -272,7 +310,7 @@ class VideoInstance extends Instance {
   armStopTimeout(sec) { clearTimeout(this.stopTO); this.stopTO = setTimeout(() => this.finish(true), (sec || 0) * 1000 + 1500); }
   finish(fromOutput) {
     if (this.state === 'done') return;
-    clearTimeout(this.stopTO);
+    clearTimeout(this.stopTO); clearTimeout(this.delayTimer);
     if (!fromOutput) window.api.outputCmd({ op: 'stop', id: this.id, fade: 0 });
     this.engine.videos.delete(this.id);
     super.finish();
@@ -614,4 +652,4 @@ function probeDuration(path) {
   });
 }
 
-window.ShowEngine = { Engine, findMasterCue, probeDuration, kindOfFile, dbToGain, gainToDb, mediaURL, AUDIO_EXT, VIDEO_EXT, IMAGE_EXT };
+window.ShowEngine = { Engine, videoTransition, findMasterCue, probeDuration, kindOfFile, dbToGain, gainToDb, mediaURL, AUDIO_EXT, VIDEO_EXT, IMAGE_EXT };

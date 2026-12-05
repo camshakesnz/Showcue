@@ -29,6 +29,7 @@ It runs on macOS and Windows.
 - [Video and stills](#video-and-stills)
 - [Stage display](#stage-display)
 - [Audio / video sync test](#audio--video-sync-test)
+- [Fades between cues](#fades-between-cues)
 - [Audio outputs](#audio-outputs)
 - [Button panel](#button-panel)
 - [Screens](#screens)
@@ -201,6 +202,17 @@ A screen for backstage: stage manager, band, presenters, the green room.
 - **Timing:** both run from the same clock. The beep is sent early by the audio interface's own reported delay, so it leaves the interface on the beat. Any gap you then see and hear comes from the projector, screen processing or the speaker system (or your distance from the speakers, about 3 ms per metre).
 - **Options:** flash every 2–10 s, beep level (it asks before anything louder than −6 dB), and the pips on or off. Change a setting while it runs and it restarts with the new one.
 - **Stopping:** it keeps running while you walk out to the room. Stop it with the button, the red **Sync test running** pill at the top, Stop all or PANIC. It also shows in the monitor, and works on DeckLink outputs too.
+
+## Fades between cues
+
+- **Audio:** every audio cue has **Fade in** and **Fade out at end**. **When this starts** can fade out the audio already playing, either **on this output** or **all audio**, over a time you set. Give the new cue a fade-in as well (e.g. both 3 s) for a crossfade from one track to the next. Cues inside the same timeline group are never faded by each other.
+- **Video and stills:** **Transition from what's on these screens** chooses what happens to whatever is already showing on those screens (picture and sound):
+  - **Crossfade** (the default): the old one fades out while this fades in, over the fade-in time.
+  - **Fade through black:** the old one fades to black over the fade-in time, then this fades in over the same time.
+  - **Cut:** instant.
+  - **None:** layer on top; the old one keeps going underneath.
+- **Video fade-out:** **Fade out at end** fades the picture and sound out over the last seconds of a video. With **Hold last frame**, only the sound fades.
+- **Any time:** a **Fade** cue fades a running cue's level (and a video's picture) to a new level, or out and stop. **Stop all**, **PANIC** and the clear actions fade too.
 
 ## Audio outputs
 

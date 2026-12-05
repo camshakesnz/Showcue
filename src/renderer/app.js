@@ -93,7 +93,7 @@ function makeCue(type, extra = {}) {
   const base = { id: newId(), number: '', name: '', type, preWait: 0, continueMode: 'none', notes: '', color: '', disabled: false };
   const byType = {
     audio: { file: '', level: 0, fadeIn: 0, fadeOut: 0, start: 0, end: 0, loop: false, playlist: false },
-    video: { file: '', level: 0, fadeIn: 0.5, fadeOut: 0, start: 0, end: 0, loop: false, fit: 'contain', holdLastFrame: false, imageDuration: 0, screens: [1], replace: true },
+    video: { file: '', level: 0, fadeIn: 0.5, fadeOut: 0, start: 0, end: 0, loop: false, fit: 'contain', holdLastFrame: false, imageDuration: 0, screens: [1], replace: true, transition: 'dissolve' },
     osc: { destination: (state.show && state.show.settings.oscDestinations[0] || {}).id || '', address: '/hog/playback/go/0', args: '' },
     group: { children: [] },
     light: { light: LightingEngine.emptyLight() },
@@ -1293,6 +1293,15 @@ function inspectAudio(ins, c) {
   r.appendChild(field('Fade in (s)', bindInput(c, 'fadeIn', { type: 'number', step: '0.1' })));
   r.appendChild(field('Fade out at end (s)', bindInput(c, 'fadeOut', { type: 'number', step: '0.1' })));
   ins.appendChild(r);
+  // crossfading from the last track: this one fades in while the others fade out
+  ins.appendChild(field('When this starts', bindInput(c, 'fadeOthers', { type: 'select', rerender: true, options: [['none', 'Leave other audio playing'], ['output', 'Fade out other audio on this output'], ['all', 'Fade out all other audio']] })));
+  if (c.fadeOthers && c.fadeOthers !== 'none') {
+    if (c.fadeOthersTime === undefined) c.fadeOthersTime = 2;
+    const fo = el('<div class="row2"></div>');
+    fo.appendChild(field('Fade the others over (s)', bindInput(c, 'fadeOthersTime', { type: 'number', step: '0.1' })));
+    ins.appendChild(fo);
+  }
+  if (c.fadeOthers && c.fadeOthers !== 'none') ins.appendChild(el(`<div class="help">For a crossfade, give this cue a fade-in too (e.g. both 3 s). Cues in the same timeline group aren’t faded.</div>`));
   if (!c.playlist) {
     ins.appendChild(el('<h4>Trim</h4>'));
     const t = el('<div class="row2"></div>');
@@ -1320,12 +1329,15 @@ function inspectVideo(ins, c) {
   ins.appendChild(field('Screens', scr, 'Name and assign the screens in Settings.'));
   if (!c.output) c.output = 'main';
   if (!isImg) ins.appendChild(outputPicker(c, 'Sound to (audio output)'));
-  ins.appendChild(bindInput(c, 'replace', { type: 'checkbox', label: 'Replace what’s already on these screens (crossfades over the fade-in time)' }));
+  if (!['none', 'dissolve', 'black', 'cut'].includes(c.transition)) c.transition = ShowEngine.videoTransition(c);
+  ins.appendChild(field('Transition from what’s on these screens', bindInput(c, 'transition', { type: 'select', rerender: true, after: () => { c.replace = c.transition !== 'none'; }, options: [['dissolve', 'Crossfade'], ['black', 'Fade through black'], ['cut', 'Cut'], ['none', 'None – layer on top']] }),
+    { dissolve: 'The old picture and its sound fade out while this fades in, over the fade-in time.', black: 'The old picture and its sound fade to black over the fade-in time, then this fades in over the same time.', cut: 'Instant: the old one goes and this appears (no fade-in).', none: 'Plays on top of what’s there; the old one keeps going underneath.' }[c.transition]));
   ins.appendChild(field('Fit', bindInput(c, 'fit', { type: 'select', options: [['contain', 'Fit (letterbox)'], ['cover', 'Fill (crop)'], ['stretch', 'Stretch']] })));
   const r = el('<div class="row2"></div>');
   r.appendChild(field('Fade in (s)', bindInput(c, 'fadeIn', { type: 'number', step: '0.1' })));
-  r.appendChild(field(isImg ? 'Fade out when timed out (s)' : 'Level (dB, max 0)', isImg ? bindInput(c, 'fadeOut', { type: 'number', step: '0.1' }) : bindInput(c, 'level', { type: 'number', step: '0.5' })));
+  r.appendChild(field(isImg ? 'Fade out when timed out (s)' : 'Fade out at end (s)', bindInput(c, 'fadeOut', { type: 'number', step: '0.1' })));
   ins.appendChild(r);
+  if (!isImg) ins.appendChild(field('Level (dB, max 0)', bindInput(c, 'level', { type: 'number', step: '0.5' })));
   if (isImg) ins.appendChild(field('Show for (s, 0 = until stopped)', bindInput(c, 'imageDuration', { type: 'number', step: '1' })));
   else {
     const t = el('<div class="row2"></div>');
@@ -1335,7 +1347,7 @@ function inspectVideo(ins, c) {
     ins.appendChild(bindInput(c, 'loop', { type: 'checkbox', label: 'Loop' }));
     ins.appendChild(bindInput(c, 'holdLastFrame', { type: 'checkbox', label: 'Hold last frame when it ends' }));
   }
-  ins.appendChild(el(`<div class="help">${isImg ? 'Stills stay up until they’re replaced, stopped or timed out.' : 'Videos clear when they finish unless Loop or Hold last frame is on.'} Without “Replace”, a new cue layers on top of what’s there. To clear the screens, use a Stop cue set to “All video & slides”.</div>`));
+  ins.appendChild(el(`<div class="help">${isImg ? 'Stills stay up until they’re replaced, stopped or timed out.' : 'Videos clear when they finish unless Loop or Hold last frame is on.'} To clear the screens, use a Stop cue set to “All video & slides”.</div>`));
 }
 
 function inspectOsc(ins, c) {
