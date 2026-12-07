@@ -23,6 +23,7 @@ It runs on macOS and Windows.
 - [Settings](#settings)
 - [Cue types](#cue-types)
 - [Cue lists](#cue-lists)
+- [Linked cues (cue library)](#linked-cues-cue-library)
 - [Running a show](#running-a-show)
 - [Pre-show check](#pre-show-check)
 - [Timeline (waveform editor)](#timeline-waveform-editor)
@@ -109,6 +110,21 @@ A show can have several cue lists, shown as tabs above the cue list. Each list h
 - **Managing lists:** **+ List** adds one, double-clicking a tab renames it, and ✕ deletes the list on screen. Cmd/Ctrl+1…9 switches lists.
 - **Moving cues:** the inspector's **Cue list** menu moves a cue to another list.
 - **Remote control:** cue numbers work across all lists, so `/cue/HZON/start` finds a cue wherever it is. `/list/<name>/go` runs the standby cue of any list.
+
+## Linked cues (cue library)
+
+Use a linked cue when the same cue appears more than once, like walk-in music at the start and after interval, a bow look, or a song with its lighting timeline. Edit any use and every use changes.
+
+- **What's shared:** the content. That's the media file, levels, fades, trims, outputs, the light cue's lighting, OSC messages, and a group's whole timeline.
+- **What each use keeps for itself:** cue number, pre-wait, after-this-cue (auto-continue / follow), notes, colour, disabled and button-only. So cue 3 and cue 47 can use the same look with different timing. Cues inside a linked group keep their own numbers too.
+- **Making one:**
+  - Right-click a cue › **Add to cue library (make linked)**.
+  - **Duplicate as linked** (Cmd/Ctrl+Shift+D) adds another use straight away.
+  - **Paste as linked** pastes a copied cue as another use, in any cue list. Plain Duplicate and Paste still make a separate cue. Cut and paste moves a linked cue and keeps its link.
+- **Seeing it:** linked cues show a 🔗 **L1**, **L2**… badge in the cue list. The inspector says how many times the cue is used and where, with **Go to next use** and **Unlink this cue**. When an edit changes other uses, a short message says so.
+- **Cue library** (🔗 Library… button, **Show › Cue Library…**, Cmd/Ctrl+L): every library cue with where it's used. Add a use after the selected cue, jump between uses, or remove an entry from the library. Removing an entry leaves its cues in place as separate cues. Entries stay in the library even when no list uses them, so you can keep a set of standard cues to drop in.
+- **Unlink this cue** makes one use separate again. Undo works across all uses.
+- Light cues edited with **Edit in programmer › Update** change every use as well. To change only one, unlink it first.
 
 ## Running a show
 
@@ -515,7 +531,7 @@ Formats that play: WAV, MP3, AAC/M4A, FLAC, Ogg/Opus; H.264, HEVC (on supported 
 - **Testing:** **Fire this cue now** in the inspector tests a single cue. On an OSC cue, **Send now** sends just that message.
 - **Show files:** show files (`.showcue`) are JSON. Media paths are stored relative to the show file, with the absolute path as a fallback, so you can move the folder between machines.
 - **Missing media:** **File › Find Missing Media in Folder…** searches a folder and relinks missing files by name.
-- **Right-click menus:** right-click a cue for fire / stop / standby, link or replace media, show its waveform, insert, cut / copy / paste, duplicate, colour, disable, move to another list and delete. The empty list area, list tabs, active cues, the log and the timeline have menus too. Timeline markers can be moved to the cursor or playhead, and empty timeline space can add a cue or play from that point. In Show mode the menu only offers fire, stop, standby and the waveform.
+- **Right-click menus:** right-click a cue for fire / stop / standby, link or replace media, show its waveform, insert, cut / copy / paste, duplicate (also as a linked cue), colour, disable, move to another list and delete. The empty list area, list tabs, active cues, the log and the timeline have menus too. Timeline markers can be moved to the cursor or playhead, and empty timeline space can add a cue or play from that point. In Show mode the menu only offers fire, stop, standby and the waveform.
 - **Cut / copy / paste:** Cmd/Ctrl+X, C and V work on the selected cue (outside text boxes). Pasted cues get new IDs, and a number that's already in use is cleared. Media paths are kept absolute, so cues can be pasted into another show.
 - **Panel sizes:** drag the bars between the cue list and the timeline, active cues and log, and the inspector's left edge, to resize them. The side panels on the lighting tabs and the cue list columns resize the same way. Double-click a bar to reset it, or use **View › Reset Panel Sizes**. Sizes are kept on each computer.
 - **Log:** the **Log** button shows and hides the log. It never opens by itself; new warnings show as a red count on the button. Right-click the log to copy it, clear it or open the log files.

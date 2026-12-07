@@ -407,12 +407,15 @@ function buildMenu() {
       { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: send('undo') }, { label: 'Redo', accelerator: process.platform === 'darwin' ? 'Shift+Cmd+Z' : 'Ctrl+Y', click: send('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
       { type: 'separator' },
       { label: 'Duplicate Cue', accelerator: 'CmdOrCtrl+D', click: send('duplicate') },
+      { label: 'Duplicate as Linked Cue', accelerator: 'CmdOrCtrl+Shift+D', click: send('duplicate-linked') },
+      { label: 'Paste as Linked Cue', click: send('paste-linked') },
       { label: 'Edit / Show Mode', accelerator: 'CmdOrCtrl+E', click: send('toggle-mode') }
     ] },
     { label: 'Show', submenu: [
       { label: 'Pre-show Check…', accelerator: 'CmdOrCtrl+K', click: send('preshow') },
       { label: 'Settings & Outputs…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
       { label: 'New Cue List', click: send('list-new') },
+      { label: 'Cue Library…', accelerator: 'CmdOrCtrl+L', click: send('cue-library') },
       { label: 'Open Video Output', accelerator: 'CmdOrCtrl+Shift+O', click: send('open-output') },
       { label: 'Button Panel', accelerator: 'CmdOrCtrl+B', click: () => openButtons() },
       { label: 'Edit Buttons…', click: send('edit-buttons') },

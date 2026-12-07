@@ -51,7 +51,8 @@ function defaultShow() {
   return {
     format: 'showcue', version: 1, title: 'Untitled Show',
     settings: { goGuard: 0.3, panicFade: 1.5, oscDestinations: [{ id: 'lx', name: 'Lighting console', host: '', port: 7001 }] },
-    lists: [{ id: 'main', name: 'Main', cues: [] }]
+    lists: [{ id: 'main', name: 'Main', cues: [] }],
+    library: []
   };
 }
 
@@ -116,7 +117,10 @@ function findCue(id) {
   return r;
 }
 function allCues() { const out = []; for (const L of state.show.lists) walk(L.cues, (c) => out.push(c)); return out; }
-function mapFiles(show, fn) { for (const L of show.lists || [{ cues: show.cues || [] }]) walk(L.cues || [], (c) => { if (c.file !== undefined) fn(c); }); }
+function mapFiles(show, fn) {
+  for (const L of show.lists || [{ cues: show.cues || [] }]) walk(L.cues || [], (c) => { if (c.file !== undefined) fn(c); });
+  for (const e of Array.isArray(show.library) ? show.library : []) if (e && e.cue) walk([e.cue], (c) => { if (c.file !== undefined) fn(c); }); // linked-cue library
+}
 
 function serialize() {
   const data = JSON.parse(JSON.stringify(state.show));
@@ -152,6 +156,7 @@ async function loadShow(data, path, opts = {}) {
   const okAbs = await window.api.exists(abs);
   list.forEach((c, i) => { c.file = okRel[i] || !okAbs[i] ? rel[i] : abs[i]; delete c.fileAbs; });
   LightingEngine.ensureLighting(show);
+  CueLib.repair(show);
   const prevPath = state.showPath, wasDirty = state.dirty;
   state.show = show; state.showPath = path; state.dirty = false; state.playhead = 0;
   state.rev++; state.savedRev = state.rev; state.lastSaveAt = Date.now();
@@ -173,6 +178,7 @@ async function loadShow(data, path, opts = {}) {
 }
 
 function markDirty() {
+  if (window.CueLib) CueLib.sync(); // linked cues: copy an edit to every use
   state.rev++;
   if (!state.dirty) { state.dirty = true; window.api.setDirty(true); }
   if (window.LinkCtl) LinkCtl.showChanged();
@@ -562,7 +568,7 @@ function renderList() {
       <td class="c-ph">${r.depth === 0 && r.topIndex === state.playhead ? '▶' : ''}</td>
       <td class="tnum">${esc(c.number)}</td>
       <td><span class="ttype t-${c.type}">${TYPE_LABEL[c.type] || c.type}</span></td>
-      <td class="c-name-cell">${twist}${color}${esc(c.name)}${c.manualOnly ? '<span class="btn-badge" title="Button only – GO skips it">BUTTON</span>' : ''}${c.notes ? ' <span style="color:#f59e0b">✱</span>' : ''}</td>
+      <td class="c-name-cell">${twist}${color}${esc(c.name)}${c.link ? CueLib.badge(c) : ''}${c.manualOnly ? '<span class="btn-badge" title="Button only – GO skips it">BUTTON</span>' : ''}${c.notes ? ' <span style="color:#f59e0b">✱</span>' : ''}</td>
       <td class="c-target-cell" title="${esc(cueProblem(c) || targetText(c))}">${state.missing.has(c.id) ? '⚠ ' : cueProblem(c) ? '<span class="cantplay">⚠ can’t play</span> ' : ''}${esc(targetText(c))}</td>
       <td>${pre}</td>
       <td>${fmt(cueDuration(c))}</td>
@@ -953,6 +959,7 @@ function duplicateCue() {
   const reid = (c) => { c.id = newId(); (c.children || []).forEach(reid); };
   reid(copy);
   copy.number = '';
+  if (copy.link) delete copy.link; // a plain duplicate is its own cue – “Duplicate as linked” keeps the link
   sel.list.splice(sel.index + 1, 0, copy);
   markDirty();
   select(copy.id);
@@ -961,6 +968,7 @@ $('#btnUp').onclick = () => moveCue(-1);
 $('#btnDown').onclick = () => moveCue(1);
 $('#btnDel').onclick = deleteCue;
 $('#btnDup').onclick = duplicateCue;
+$('#btnLib').onclick = () => CueLib.open();
 $('#btnRelink').onclick = relinkMedia;
 $('#pillMissing').onclick = relinkMedia;
 
@@ -993,17 +1001,26 @@ function copyCue(cut) {
   if (!sel || state.mode === 'show') return false;
   const data = JSON.parse(JSON.stringify(sel.cue));
   walk([data], (c) => { if (c.file) c.file = resolvePath(c.file); });
-  cueClip = { cue: data, fromGroup: !!sel.parent };
+  cueClip = { cue: data, fromGroup: !!sel.parent, srcId: sel.cue.id, cut: !!cut, entry: CueLib.clipEntry(sel.cue) };
   copyText([data, ...(data.children || [])].map((c) => `${c.number || ''}\t${c.name || ''}`).join('\n'));
   if (cut) { deleteCue({ noConfirm: true }); log(`Cut ${data.number || ''} ${data.name}`); }
   else log(`Copied ${data.number || ''} ${data.name}`);
   return true;
 }
-function pasteCue() {
+function pasteCue(opts = {}) {
   if (!cueClip || state.mode === 'show') return false;
   const copy = JSON.parse(JSON.stringify(cueClip.cue));
   const reid = (c) => { c.id = newId(); (c.children || []).forEach(reid); };
   reid(copy);
+  // linked cues: a cut cue keeps its link (it's a move); a copy pastes as its own cue unless “Paste as linked”
+  if (opts.linked) {
+    let e = cueClip.entry && CueLib.adoptEntry(cueClip.entry);
+    if (!e) { const src = cueClip.srcId && findCue(cueClip.srcId); if (src && CueLib.canLink(src.cue, src.cue.id)) e = CueLib.makeLinked(src.cue); }
+    if (!e) e = CueLib.makeLinked(copy) && CueLib.entry(copy.link);
+    if (e) { copy.link = e.id; CueLib.applyTo(copy, e.cue); walk(copy.children || [], (k) => { delete k.link; }); }
+  } else if (copy.link && cueClip.cut && cueClip.entry) CueLib.adoptEntry(cueClip.entry);
+  else if (copy.link) delete copy.link;
+  if (cueClip.cut) cueClip.cut = false; // only the first paste after a cut is the move
   const nums = new Set(allCues().map((c) => String(c.number || '')).filter(Boolean));
   walk([copy], (c) => { if (c.number && nums.has(String(c.number))) c.number = ''; });
   let sel = selected();
@@ -1072,7 +1089,11 @@ function cueMenu(id) {
     items.push({ label: 'Cut', shortcut: KEY('X'), action: () => copyCue(true) });
     items.push({ label: 'Copy', shortcut: KEY('C'), action: () => copyCue(false) });
     items.push({ label: cueClip ? `Paste “${cueClip.cue.name || 'cue'}” after` : 'Paste', shortcut: KEY('V'), disabled: !cueClip, action: () => pasteCue() });
-    items.push({ label: 'Duplicate', shortcut: KEY('D'), action: () => duplicateCue() });
+    items.push({ label: c.link ? 'Duplicate (as its own cue)' : 'Duplicate', shortcut: KEY('D'), action: () => duplicateCue() });
+    items.push({ label: 'Paste as linked', disabled: !cueClip, action: () => { select(c.id, { movePlayhead: false }); pasteCue({ linked: true }); } });
+  }
+  if (top || !f.parent.link) items.push(...CueLib.menuItems(c, c.id));
+  if (edit) {
     items.push('-');
     items.push({ label: 'Rename…', action: () => { const n = $('#insName'); if (n) { n.focus(); n.select(); } } });
     items.push({ label: 'Colour', submenu: COLORS.map((col, i) => ({ label: COLOR_NAMES[i] || col, swatch: col, checked: (c.color || '') === col, action: () => { c.color = col; markDirty(); renderList(); renderInspector(); } })) });
@@ -1093,6 +1114,8 @@ function listAreaMenu() {
   return [
     { label: 'Add cue', submenu: ADD_TYPES.map(([t, l]) => ({ label: l, action: () => { state.selectedId = state.show.cues.length ? state.show.cues[state.show.cues.length - 1].id : null; addCue(t); } })) },
     { label: cueClip ? `Paste “${cueClip.cue.name || 'cue'}”` : 'Paste', shortcut: KEY('V'), disabled: !cueClip, action: () => { state.selectedId = state.show.cues.length ? state.show.cues[state.show.cues.length - 1].id : null; pasteCue(); } },
+    { label: 'Paste as linked', disabled: !cueClip, action: () => { state.selectedId = state.show.cues.length ? state.show.cues[state.show.cues.length - 1].id : null; pasteCue({ linked: true }); } },
+    { label: 'Cue library…', action: () => CueLib.open() },
     '-',
     { label: 'Find missing media…', action: () => relinkMedia() },
     { label: 'Check & convert media…', action: () => MediaCheck.open() },
@@ -1214,6 +1237,8 @@ function renderInspector() {
   const c = sel.cue;
   const inGroup = !!sel.parent;
   ins.appendChild(el(`<h3><span class="ttype t-${c.type}">${TYPE_LABEL[c.type]}</span>&nbsp; ${inGroup ? 'Cue inside group ' + esc(sel.parent.number || sel.parent.name) : 'Cue'}</h3>`));
+  if (c.link) CueLib.banner(ins, c);
+  else if (inGroup && sel.parent.link) ins.appendChild(el(`<div class="linkbanner"><b>🔗 Inside linked group ${esc(CueLib.entry(sel.parent.link) ? CueLib.tag(CueLib.entry(sel.parent.link)) : '')}</b><div class="help">Changes here change this cue in every use of the group.</div></div>`));
 
   const r1 = el('<div class="row2"></div>');
   r1.appendChild(field('Number', bindInput(c, 'number', { placeholder: 'e.g. B06' })));
@@ -1888,6 +1913,9 @@ window.api.onMenu(async (cmd) => {
     case 'save-then-quit': if (await save(false)) window.api.quitAfterSave(); break;
     case 'relink': relinkMedia(); break;
     case 'duplicate': duplicateCue(); break;
+    case 'duplicate-linked': CueLib.duplicateLinked(); break;
+    case 'paste-linked': pasteCue({ linked: true }); break;
+    case 'cue-library': CueLib.open(); break;
     case 'layout-reset': Layout.resetAll(); log('Panel sizes reset'); break;
     case 'toggle-mode': setMode(state.mode === 'show' ? 'edit' : 'show'); break;
     case 'settings': openSettings(); break;
