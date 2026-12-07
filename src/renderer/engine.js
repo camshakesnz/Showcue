@@ -67,7 +67,7 @@ class AudioInstance extends Instance {
         if (!files.length) { this.engine.log(`${this.label}: no audio files in playlist folder`, 'err'); this.finish(); return; }
         this.files = files;
         this.playlist = this.order(files); this.plIndex = 0;
-        this.load(files[0], true);
+        this.load(this.playlist[0], true); // shuffled: the first song is random too
       });
       return;
     }
@@ -178,7 +178,7 @@ class AudioInstance extends Instance {
     } catch (e) { eng.log(`${this.label}: audio routing error ${e.message}`, 'err'); }
     el.loop = !!this.cue.loop && !this.trimEnd && !this.trimStart && !this.cue.playlist;
     el.onended = () => this.onEnded();
-    el.onerror = () => { eng.log(`${this.label}: can't play ${path.split(/[\\/]/).pop()}`, 'err'); this.finish(); };
+    el.onerror = () => { if (!this.skipBadTrack(path, first, opts, 'can’t play')) { eng.log(`${this.label}: can't play ${path.split(/[\\/]/).pop()}`, 'err'); this.finish(); } };
     const offset = first ? Math.max(0, Number(this.startOffset) || 0) : 0;
     if (offset > 0 && this.gain) this.gain.gain.value = dbToGain(this.level); // no fade-in when starting part-way
     const go = () => {
@@ -190,9 +190,28 @@ class AudioInstance extends Instance {
         this.played = true;
         if (opts.xfadeIn && this.trackGain) this.rampTrack(this.trackGain, true, opts.xfadeIn);
         if (first && !offset && (Number(this.cue.fadeIn) || 0) > 0) this.fadeTo(this.level, Number(this.cue.fadeIn));
-      }).catch((e) => { eng.log(`${this.label}: play failed (${e.message})`, 'err'); this.finish(); });
+      }).catch((e) => { if (this.el !== el || this.state === 'done') return; if (!this.skipBadTrack(path, first, opts, 'play failed: ' + e.message)) { eng.log(`${this.label}: play failed (${e.message})`, 'err'); this.finish(); } });
     };
     if (el.readyState >= 1) go(); else el.addEventListener('loadedmetadata', go, { once: true });
+  }
+  // A playlist track that won't play (a format this computer can't decode, a damaged file) is skipped
+  // and left out for the rest of this run, so one bad file never stops the music.
+  skipBadTrack(path, first, opts, why) {
+    if (!this.cue.playlist || !this.playlist || this.state === 'done') return false;
+    const name = String(path).split(/[\\/]/).pop();
+    this.badTracks = this.badTracks || new Set();
+    this.badTracks.add(path);
+    this.engine.log(`${this.label}: skipped ${name} (${why})`, 'err');
+    const at = this.plIndex;
+    this.files = (this.files || this.playlist).filter((f) => !this.badTracks.has(f));
+    this.playlist = this.playlist.filter((f) => !this.badTracks.has(f));
+    if (!this.files.length || !this.playlist.length) { this.engine.log(`${this.label}: no playable tracks left`, 'err'); this.finish(); return true; }
+    this.plIndex = Math.min(at, this.playlist.length) - 1; // so the next track is the one after the bad one
+    const i = this.nextIndex();
+    if (i < 0) { this.finish(); return true; }
+    this.plIndex = i;
+    this.load(this.playlist[i], first, opts.xfadeIn ? { xfadeIn: opts.xfadeIn } : {});
+    return true;
   }
   onEnded() {
     if (this.state === 'done') return;
