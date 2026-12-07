@@ -660,10 +660,17 @@ function fitTopBar(force) {
 window.fitTopBar = fitTopBar;
 try { new ResizeObserver(() => fitTopBar()).observe(document.querySelector('.standby')); } catch (e) {}
 
+// playlists: skip to the next track (crossfading if the cue is set to)
+function nextTrack(numOrId) {
+  const insts = engine.instances.filter((i) => i.live && i.state !== 'done' && i.cue.playlist && i.next && (i.cue.id === numOrId || String(i.cue.number).toLowerCase() === String(numOrId).toLowerCase()));
+  if (!insts.length) { log(`No playlist ${numOrId} running`, 'err'); return; }
+  insts.forEach((i) => i.next());
+  log(`Next track: ${insts[0].cue.number || ''} ${insts[0].cue.name}`);
+}
 // what kind of cue is running, and where it's going (audio output or screens)
 function activeKind(i) {
   const c = i.cue;
-  if (c.type === 'audio') return [c.playlist ? 'PLAYLIST' : 'AUDIO', outputName(c.output || 'main')];
+  if (c.type === 'audio') return [c.playlist ? 'PLAYLIST' : 'AUDIO', (c.playlist && i.trackName ? '♪ ' + i.trackName + ' · ' : '') + outputName(c.output || 'main')];
   if (c.type === 'video') {
     const outs = videoOutputs();
     const scr = (Array.isArray(c.screens) && c.screens.length ? c.screens : [1]).map((n) => (outs[n - 1] && outs[n - 1].name) || 'Screen ' + n).join(' + ');
@@ -1043,6 +1050,7 @@ function cueMenu(id) {
   const items = [{ header: (f.parent ? (f.parent.number || f.parent.name) + ' › ' : '') + cueLabel(c) }];
   items.push({ label: 'Fire now', action: () => { if (!controlBlocked('Fire')) { fireCue(c); log(`Fire ${c.number || ''} ${c.name}`, 'in'); } } });
   if (running) items.push({ label: 'Stop', action: () => { if (!controlBlocked('Stop')) stopCueUser(c.id, 0); } }, { label: `Fade out (${fadeS} s)`, action: () => { if (!controlBlocked('Stop')) stopCueUser(c.id, fadeS); } });
+  if (running && c.playlist) items.push({ label: 'Next track', action: () => { if (!controlBlocked('Next track')) nextTrack(c.id); } });
   if (top) items.push({ label: 'Set as standby', action: () => { if (!controlBlocked('Standby')) setPlayhead(state.show.cues.indexOf(c)); } });
   items.push('-');
   if (media && edit) items.push({ label: c.file ? 'Replace media file…' : 'Link media file…', action: async () => {
@@ -1112,6 +1120,7 @@ function activeMenu(instId) {
     { header: (inst.parent ? (inst.parent.cue.number || '') + ' › ' : '') + cueLabel(inst.cue) },
     { label: 'Stop', action: () => { if (!controlBlocked('Stop')) stopCueUser(inst.cue.id, 0); } },
     { label: `Fade out (${fadeS} s)`, action: () => { if (!controlBlocked('Stop')) stopCueUser(inst.cue.id, fadeS); } },
+    inst.cue.playlist && { label: 'Next track', action: () => { if (!controlBlocked('Next track')) inst.next(); } },
     '-',
     { label: 'Select in cue list', action: () => select(inst.cue.id, { movePlayhead: false }) },
     hasWaveform((inst.parent || inst).cue) && { label: 'Show waveform', action: () => showOnTimeline((inst.parent || inst).cue) }
@@ -1310,6 +1319,10 @@ function inspectAudio(ins, c) {
     ins.appendChild(t);
   }
   ins.appendChild(bindInput(c, 'loop', { type: 'checkbox', label: c.playlist ? 'Loop the playlist' : 'Loop' }));
+  if (c.playlist) {
+    ins.appendChild(bindInput(c, 'shuffle', { type: 'checkbox', label: 'Shuffle – a new order every time it plays (and each time it loops)' }));
+    ins.appendChild(field('Crossfade between tracks (s, 0 = none)', bindInput(c, 'trackXfade', { type: 'number', step: '0.5' }), 'Each track fades into the next over this time. Right-click it in Active cues (or OSC /cue/<n>/next) to skip to the next track.'));
+  }
 }
 
 function inspectVideo(ins, c) {
@@ -1942,6 +1955,7 @@ window.api.onOscIn(({ address, args, from }) => {
     const num = decodeURIComponent(m[1]);
     if (m[2] === 'start') fireByNumber(num, false);
     else if (m[2] === 'toggle') runAction({ action: 'cue-toggle', cue: num, fade: Number(args[0]) || 0 });
+    else if (m[2] === 'next') nextTrack(num);
     else if (m[2] === 'go') fireByNumber(num, true);
     else if (m[2] === 'stop' || m[2] === 'hardStop' || m[2] === 'panic') {
       const fade = m[2] === 'stop' ? 0.5 : m[2] === 'panic' ? 1.5 : 0;

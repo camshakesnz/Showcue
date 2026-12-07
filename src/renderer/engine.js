@@ -65,7 +65,8 @@ class AudioInstance extends Instance {
       window.api.listAudioInFolder(folder).then((files) => {
         if (this.state === 'done') return;
         if (!files.length) { this.engine.log(`${this.label}: no audio files in playlist folder`, 'err'); this.finish(); return; }
-        this.playlist = files; this.plIndex = 0;
+        this.files = files;
+        this.playlist = this.order(files); this.plIndex = 0;
         this.load(files[0], true);
       });
       return;
@@ -89,8 +90,64 @@ class AudioInstance extends Instance {
       i.stop(t);
     }
   }
-  load(path, first) {
+  // playlist order: name order, or shuffled (a new order each time round, never the same song twice in a row)
+  order(files, last) {
+    if (!this.cue.shuffle) return [...files];
+    const a = [...files];
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    if (last && a.length > 1 && a[0] === last) [a[0], a[1]] = [a[1], a[0]];
+    return a;
+  }
+  nextIndex() { // the next track, or -1 at the end of a playlist that doesn't loop
+    if (this.plIndex + 1 < this.playlist.length) return this.plIndex + 1;
+    if (!this.cue.loop) return -1;
+    this.playlist = this.order(this.files || this.playlist, this.playlist[this.plIndex]);
+    this.plIndex = -1;
+    return 0;
+  }
+  xfadeTime() { const x = Number(this.cue.trackXfade); return this.cue.playlist && Number.isFinite(x) && x > 0 ? x : 0; }
+  // equal-power crossfade between two playlist tracks
+  rampTrack(tg, up, sec) {
+    const n = 32, curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const k = i / (n - 1); curve[i] = up ? Math.sin((k * Math.PI) / 2) : Math.cos((k * Math.PI) / 2); }
+    const p = tg.gain, now = this.ctx.currentTime;
+    try { p.cancelScheduledValues(now); p.setValueCurveAtTime(curve, now + 0.005, Math.max(0.05, sec)); } catch (e) { p.setValueAtTime(up ? 1 : 0, now); }
+  }
+  crossfadeNext(sec) {
+    const i = this.nextIndex();
+    if (i < 0) return false;
+    // the outgoing track keeps playing on its own while it fades
+    const out = { el: this.el, src: this.src, tg: this.trackGain };
+    if (out.el) { out.el.onended = null; out.el.onerror = null; }
+    this.outgoing = this.outgoing || new Set();
+    this.outgoing.add(out);
+    if (out.tg) this.rampTrack(out.tg, false, sec);
+    out.timer = setTimeout(() => this.dropOutgoing(out), sec * 1000 + 150);
+    this.el = null; this.src = null; this.trackGain = null;
+    this.plIndex = i;
+    this.load(this.playlist[i], false, { xfadeIn: sec });
+    return true;
+  }
+  dropOutgoing(out) {
+    clearTimeout(out.timer);
+    try { out.el.pause(); out.el.removeAttribute('src'); out.el.load(); } catch (e) {}
+    try { if (out.src) out.src.disconnect(); } catch (e) {}
+    try { if (out.tg) out.tg.disconnect(); } catch (e) {}
+    if (this.outgoing) this.outgoing.delete(out);
+  }
+  // skip to the next track of a playlist (crossfading if it's set to)
+  next() {
+    if (!this.cue.playlist || !this.playlist || this.state === 'done') return;
+    const x = this.xfadeTime();
+    if (x > 0) { if (!this.crossfadeNext(Math.min(x, 3))) this.stop(Math.min(x, 3)); return; }
+    const i = this.nextIndex();
+    if (i < 0) { this.finish(); return; }
+    this.plIndex = i; this.load(this.playlist[i], false);
+  }
+  load(path, first, opts = {}) {
     const eng = this.engine;
+    this.trackName = String(path).split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+    this.xfading = false;
     let el = null;
     const prep = first && !this.cue.playlist ? eng.takePrepared(this.cue.id, path) : null;
     if (prep) el = prep;
@@ -108,10 +165,17 @@ class AudioInstance extends Instance {
       const fadeIn = Number(this.cue.fadeIn) || 0;
       this.gain.gain.value = fadeIn > 0 && first ? 0 : dbToGain(this.level);
     }
+    if (this.trackGain && !opts.xfadeIn) { try { this.trackGain.disconnect(); } catch (e) {} this.trackGain = null; }
     if (this.el) this.teardownEl();
     this.el = el;
-    try { this.src = this.ctx.createMediaElementSource(el); this.src.connect(this.gain); }
-    catch (e) { eng.log(`${this.label}: audio routing error ${e.message}`, 'err'); }
+    try {
+      this.src = this.ctx.createMediaElementSource(el);
+      if (this.cue.playlist) { // each track has its own gain, for crossfades between tracks
+        this.trackGain = this.ctx.createGain();
+        this.trackGain.gain.value = opts.xfadeIn ? 0 : 1;
+        this.src.connect(this.trackGain); this.trackGain.connect(this.gain);
+      } else this.src.connect(this.gain);
+    } catch (e) { eng.log(`${this.label}: audio routing error ${e.message}`, 'err'); }
     el.loop = !!this.cue.loop && !this.trimEnd && !this.trimStart && !this.cue.playlist;
     el.onended = () => this.onEnded();
     el.onerror = () => { eng.log(`${this.label}: can't play ${path.split(/[\\/]/).pop()}`, 'err'); this.finish(); };
@@ -124,6 +188,7 @@ class AudioInstance extends Instance {
       if (this.paused) return;
       el.play().then(() => {
         this.played = true;
+        if (opts.xfadeIn && this.trackGain) this.rampTrack(this.trackGain, true, opts.xfadeIn);
         if (first && !offset && (Number(this.cue.fadeIn) || 0) > 0) this.fadeTo(this.level, Number(this.cue.fadeIn));
       }).catch((e) => { eng.log(`${this.label}: play failed (${e.message})`, 'err'); this.finish(); });
     };
@@ -132,9 +197,10 @@ class AudioInstance extends Instance {
   onEnded() {
     if (this.state === 'done') return;
     if (this.cue.playlist && this.playlist) {
-      this.plIndex++;
-      if (this.plIndex >= this.playlist.length) { if (this.cue.loop) this.plIndex = 0; else { this.finish(); return; } }
-      this.load(this.playlist[this.plIndex], false);
+      const i = this.nextIndex();
+      if (i < 0) { this.finish(); return; }
+      this.plIndex = i;
+      this.load(this.playlist[i], false);
       return;
     }
     if (this.cue.loop) { this.el.currentTime = this.trimStart; this.el.play(); return; }
@@ -143,6 +209,11 @@ class AudioInstance extends Instance {
   tick() {
     if (!this.el || this.state !== 'running') return;
     const el = this.el;
+    const x = this.xfadeTime();
+    if (x > 0 && !this.paused && !this.xfading && Number.isFinite(el.duration) && el.duration > 0 && el.currentTime > 0) {
+      const sec = Math.min(x, el.duration / 2);
+      if (el.duration - el.currentTime <= sec) { this.xfading = true; if (!this.crossfadeNext(Math.max(0.05, el.duration - el.currentTime))) this.xfading = true; }
+    }
     if (!this.cue.playlist && this.trimEnd && el.currentTime >= this.trimEnd) {
       if (this.cue.loop) el.currentTime = this.trimStart; else { this.finish(); return; }
     }
@@ -190,8 +261,8 @@ class AudioInstance extends Instance {
     }
     if (stopAfter) this.fadeTimer = setTimeout(() => this.finish(), (seconds || 0) * 1000 + 30);
   }
-  pause() { super.pause(); if (this.el) this.el.pause(); }
-  resume() { super.resume(); if (this.el && this.state === 'running') this.el.play().catch(() => {}); }
+  pause() { super.pause(); if (this.el) this.el.pause(); for (const o of this.outgoing || []) { try { o.el.pause(); } catch (e) {} } }
+  resume() { super.resume(); if (this.el && this.state === 'running') this.el.play().catch(() => {}); for (const o of this.outgoing || []) { try { o.el.play().catch(() => {}); } catch (e) {} } }
   stop(fade) { if (fade > 0 && this.state === 'running') this.fadeTo(-60, fade, true); else this.finish(); }
   teardownEl() {
     try { this.el.onended = null; this.el.onerror = null; this.el.pause(); } catch (e) {}
@@ -202,7 +273,9 @@ class AudioInstance extends Instance {
   finish() {
     if (this.state === 'done') return;
     if (this.fadeTimer) clearTimeout(this.fadeTimer);
+    for (const o of [...(this.outgoing || [])]) this.dropOutgoing(o);
     if (this.el) this.teardownEl();
+    try { if (this.trackGain) this.trackGain.disconnect(); } catch (e) {}
     if (this.gain) { try { this.gain.disconnect(); } catch (e) {} }
     super.finish();
   }

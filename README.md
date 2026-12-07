@@ -88,7 +88,7 @@ Open **Show › Settings & Outputs** (Cmd/Ctrl+,). Settings are in tabs: **Gener
 
 | Type | Does |
 |---|---|
-| **Audio** | Plays a file with level, fade in and out, trim, loop, and output choice. **Playlist** mode plays every track in a folder in name order, looping. |
+| **Audio** | Plays a file with level, fade in and out, trim, loop, and output choice. **Playlist** mode plays every track in a folder: in name order or **shuffled** (a new order every time and on every loop, never the same song twice in a row), with an optional **crossfade between tracks**. Right-click it in Active cues for **Next track** (or OSC `/cue/<n>/next`). Active cues shows the song that's playing. |
 | **Video** | Plays a video or shows a still on the chosen screens. Options: fit, fades, loop, hold last frame, a "show for" time on stills, replace, and where the sound goes. |
 | **OSC** | Sends a message to one of the OSC destinations. |
 | **Light** | Recalls a lighting look from the built-in lighting controller. |
@@ -205,6 +205,7 @@ A screen for backstage: stage manager, band, presenters, the green room.
 
 ## Fades between cues
 
+- **Background music by vibe:** put tracks in folders (Pre-show, Interval, Post-show…) and make a shuffled, looping Playlist cue for each folder with a few seconds' crossfade between tracks. Set **When this starts › Fade out other audio on this output**, and each vibe crossfades into the next.
 - **Audio:** every audio cue has **Fade in** and **Fade out at end**. **When this starts** can fade out the audio already playing, either **on this output** or **all audio**, over a time you set. Give the new cue a fade-in as well (e.g. both 3 s) for a crossfade from one track to the next. Cues inside the same timeline group are never faded by each other.
 - **Video and stills:** **Transition from what's on these screens** chooses what happens to whatever is already showing on those screens (picture and sound):
   - **Crossfade** (the default): the old one fades out while this fades in, over the fade-in time.
@@ -398,6 +399,7 @@ ShowCue listens for OSC over UDP on the **OSC in** port (default 53000). In Bitf
 | `/cue/<n>/go` | Set the standby cue to *n* and GO |
 | `/cue/<n>/start` | Fire cue *n* without moving the standby cue |
 | `/cue/<n>/stop` | Stop cue *n* |
+| `/cue/<n>/next` | Playlist cue *n*: skip to the next track (crossfading if it's set to) |
 | `/cue/<n>/toggle` | Stop cue *n* if it's running, otherwise fire it (optional fade argument) |
 | `/button/<N>` | Press button *N* on the button panel |
 | `/action/clear-audio`, `/action/clear-video`, `/action/clear-all` | Clear audio, video and slides, or both. An optional number argument sets the fade in seconds. |
