@@ -1,6 +1,7 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, dialog, protocol, screen, Menu, powerSaveBlocker, powerMonitor, session, shell, nativeImage, clipboard } = require('electron');
 const path = require('path');
+const APP_ICON = path.join(__dirname, 'icon.png'); // window / taskbar icon (Windows, Linux)
 const fs = require('fs');
 const os = require('os');
 const dgram = require('dgram');
@@ -200,7 +201,7 @@ function applyDmxSettings() {
 function createMainWindow() {
   mainWin = new BrowserWindow({
     width: 1500, height: 920, minWidth: 1100, minHeight: 680,
-    backgroundColor: '#14161a', title: 'ShowCue',
+    backgroundColor: '#14161a', title: 'ShowCue', icon: APP_ICON,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' }
   });
   mainWin.loadURL(`${SCHEME}://local/ui/index.html`);
@@ -368,7 +369,7 @@ function openButtons() {
   const b = settings.buttonsBounds || {};
   btnWin = new BrowserWindow({
     width: b.width || 520, height: b.height || 360, x: b.x, y: b.y, minWidth: 240, minHeight: 160,
-    title: 'ShowCue Buttons', backgroundColor: '#14161a', alwaysOnTop: settings.buttonsOnTop !== false, autoHideMenuBar: true,
+    title: 'ShowCue Buttons', icon: APP_ICON, backgroundColor: '#14161a', alwaysOnTop: settings.buttonsOnTop !== false, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false }
   });
   btnWin.setMenuBarVisibility(false);
@@ -684,6 +685,8 @@ else {
   if (argFile) pendingOpenPath = argFile;
 
   app.whenReady().then(() => {
+    // packaged apps take their icon from the bundle; when run from source, show it in the Dock too
+    if (process.platform === 'darwin' && !app.isPackaged && app.dock) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch (e) {} }
     settings = loadSettings();
     applog = new AppLog(path.join(app.getPath('userData'), 'Logs'));
     recovery = new showfiles.Recovery(path.join(app.getPath('userData'), 'Recovery'));
