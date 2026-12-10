@@ -611,7 +611,19 @@ class Engine {
   }
   log(msg, cls) { this.host.log(msg, cls); }
   // map: { outputId: { deviceId, ch, mono } } – where each named audio output goes on this computer
-  setAudioMap(map) { this.router.configure(map); }
+  setAudioMap(map) {
+    this.router.configure(map);
+    // move running sounds onto their (new) outputs; a sound can't move to a different interface
+    // while it plays, so one whose output moved to another device finishes where it is
+    for (const i of this.instances) {
+      if (!i.live || !i.gain || !i.ctx) continue;
+      try {
+        const bus = this.router.bus(i.cue.output || 'main');
+        if (bus.ctx !== i.ctx) continue;
+        i.gain.disconnect(); i.gain.connect(bus.node); i.bus = bus;
+      } catch (e) {}
+    }
+  }
   spawn(cue, parent) {
     const T = { audio: AudioInstance, video: VideoInstance, osc: OscInstance, group: GroupInstance, fade: FadeInstance, stop: StopInstance, light: LightInstance }[cue.type] || Instance;
     const inst = new T(this, cue, parent);

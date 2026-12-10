@@ -289,8 +289,30 @@ const Alerts = {
     b.innerHTML = html; b.classList.toggle('hidden', !html);
   }
 };
-function audioDeviceChanged({ lost, back }) {
-  const outsOn = (key) => showAudioOutputs().filter((o) => { const r = audioRoute(o.id); return (r.deviceId || 'default') === key; }).map((o) => o.name);
+// an audio device's engine stopping or starting (logged, for working out what happened later)
+function audioStateChanged({ key, label, state: st }, where) {
+  const name = label || (key ? 'audio interface' : 'computer’s default output');
+  log(`Audio ${name}${where ? ' (' + where + ')' : ''}: ${st === 'running' ? 'running' : st}`, st === 'running' ? '' : 'err');
+}
+window.api.onOutputEvent((ev) => {
+  if (!ev || ev.type !== 'audio') return;
+  const where = `video sound, Screen ${ev.screen}`;
+  if (ev.state) audioStateChanged(ev.state, where);
+  if (ev.change) audioDeviceChanged(ev.change, where);
+});
+function audioDeviceChanged({ lost, back }, where) {
+  const outsOn = (key) => showAudioOutputs().filter((o) => { const r = audioRoute(o.id); return (r.deviceId || 'default') === (key || 'default'); }).map((o) => o.name);
+  const stalledMsg = (d) => {
+    const outs = outsOn(d.key);
+    const name = d.label || (d.key ? 'audio interface' : 'computer’s default output');
+    Alerts.set('aud:' + (d.key || 'default') + (where || ''), 'bad', `<b>AUDIO DEVICE STOPPED RESPONDING</b> · ${esc(name)}${where ? ' – ' + esc(where) : ''}${outs.length && !where ? ' (' + esc(outs.join(', ')) + ')' : ''} – cues keep running in time, silent on this device; ShowCue keeps retrying and the sound returns when it works. Check the interface, its Dante / network connection, and Audio MIDI Setup.`);
+    log(`AUDIO DEVICE STOPPED RESPONDING: ${name}${where ? ' (' + where + ')' : ''} – moved to a silent output so the show keeps running; retrying`, 'err');
+  };
+  for (const d of lost.filter((x) => x.stalled)) stalledMsg(d);
+  lost = lost.filter((x) => !x.stalled);
+  for (const d of back.filter((x) => x.key === '' || !x.key)) { Alerts.clear('aud:default' + (where || '')); log(`Audio ${d.label || 'computer’s default output'}${where ? ' (' + where + ')' : ''} working again – sound restored`, 'err'); }
+  back = back.filter((x) => x.key);
+  for (const d of back) Alerts.clear('aud:' + d.key + (where || ''));
   for (const d of lost) {
     const outs = outsOn(d.key);
     const where = state.settings.audioFallback === 'default' ? 'playing through this computer’s own output until it’s back' : 'silent, but cues keep running in time – sound returns when it’s reconnected';
@@ -344,6 +366,7 @@ function applyAudioMap() {
   engine.setAudioMap(map);
   engine.router.fallback = state.settings.audioFallback === 'default' ? 'default' : 'silent';
   engine.router.onChange = audioDeviceChanged;
+  engine.router.onState = audioStateChanged;
   window.api.outputCmd({ op: 'audioFallback', value: engine.router.fallback });
 }
 function testOutput(id) {

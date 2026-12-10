@@ -11,9 +11,10 @@
       this.watching = false;
     }
     // map: { busId: { deviceId, ch (1-based first channel), mono } }
+    // Old buses stay wired up, so anything already playing keeps sounding; the engine moves running
+    // cues onto the new buses (see Engine.setAudioMap).
     configure(map) {
       this.map = map || {};
-      for (const b of this.buses.values()) { try { b.node.disconnect(); } catch (e) {} }
       this.buses.clear();
     }
     device(deviceId) {
@@ -32,9 +33,15 @@
       d = { ctx, merger, channels: n, key, lost: false, label: '' };
       this.devices.set(key, d);
       // the OS can suspend/interrupt a context (sleep, device switch): bring it back unless we're closing
-      ctx.onstatechange = () => { if ((ctx.state === 'suspended' || ctx.state === 'interrupted') && !d.closing) setTimeout(() => ctx.resume().catch(() => {}), 200); };
+      ctx.onstatechange = () => {
+        const st = ctx.state;
+        if (this.onState && !d.closing && (st !== 'running' || d.wasDown)) this.onState({ key, label: d.label, state: st });
+        d.wasDown = st !== 'running';
+        if ((ctx.state === 'suspended' || ctx.state === 'interrupted') && !d.closing) setTimeout(() => ctx.resume().catch(() => {}), 200);
+      };
       try { ctx.onerror = () => this.checkDevices(); } catch (e) {}
       if (key) this.watch();
+      this.startWatchdog();
       return d;
     }
     // Returns { ctx, node } – connect a source/gain into node.
@@ -94,6 +101,57 @@
     }
     resumeAll() { for (const d of this.devices.values()) if (d.ctx.state !== 'running') d.ctx.resume().catch(() => {}); }
 
+    // ---- an audio device that stops running (macOS switching devices, a Dante / network change,
+    // a busy or vanished interface) ----
+    // A stalled AudioContext freezes every sound on it, and every video whose sound goes through it,
+    // and nothing started on it afterwards moves either. If one won't run again within a couple of
+    // seconds, it is moved onto a silent virtual output so the show keeps going in time; then the
+    // real device is tried again every so often, and the sound comes back when it works.
+    startWatchdog() {
+      if (this._watchdog) return;
+      this._watchdog = setInterval(() => this.watchdog(), 500);
+    }
+    async watchdog() {
+      if (this._dogBusy) return;
+      this._dogBusy = true;
+      try {
+        const now = performance.now();
+        for (const d of this.devices.values()) {
+          if (d.closing) continue;
+          const st = d.ctx.state;
+          if (d.probing) {
+            if (st === 'running') { d.probing = false; d.rescued = false; d.lost = false; d.stuckSince = 0; d.backoff = 0; this.report({ back: [{ key: d.key, label: d.label }] }); }
+            else if (now - d.probeAt > 2500) { d.probing = false; await this.rescue(d, now); }
+            continue;
+          }
+          if (d.rescued) {
+            if (st !== 'running') d.ctx.resume().catch(() => {});
+            if (now >= d.retryAt && (!d.key || await this.present(d.key))) {
+              d.probing = true; d.probeAt = now;
+              try { await d.ctx.setSinkId(d.key); } catch (e) { d.probing = false; d.retryAt = now + this.nextBackoff(d); continue; }
+              d.ctx.resume().catch(() => {});
+            }
+            continue;
+          }
+          if (st === 'running' || st === 'closed') { d.stuckSince = 0; continue; }
+          if (!d.stuckSince) d.stuckSince = now;
+          d.ctx.resume().catch(() => {});
+          if (now - d.stuckSince > 2000 && d.ctx.setSinkId) await this.rescue(d, now);
+        }
+      } catch (e) {} finally { this._dogBusy = false; }
+    }
+    nextBackoff(d) { d.backoff = Math.min(60000, (d.backoff || 2500) * 2); return d.backoff; }
+    async present(key) { const list = await this.outputDevices(); return !list || list.some((x) => x.deviceId === key); }
+    async rescue(d, now) {
+      const first = !d.rescued;
+      d.rescued = true; d.lost = true; d.stuckSince = 0;
+      d.retryAt = now + this.nextBackoff(d);
+      try { await d.ctx.setSinkId({ type: 'none' }); } catch (e) {}
+      d.ctx.resume().catch(() => {});
+      if (first) this.report({ lost: [{ key: d.key, label: d.label, stalled: true }] });
+    }
+    report(ev) { if (this.onChange) { try { this.onChange({ lost: [], back: [], ...ev }); } catch (e) {} } }
+
     // ---- interface unplugged / plugged back in ----
     watch() {
       if (this.watching || !navigator.mediaDevices) return;
@@ -112,7 +170,7 @@
         if (!list) return;
         const lost = [], back = [];
         for (const d of this.devices.values()) {
-          if (!d.key) continue; // the system default always exists
+          if (!d.key || d.rescued) continue; // the system default always exists; the watchdog handles stalled ones
           const dev = list.find((x) => x.deviceId === d.key);
           if (dev && dev.label) d.label = dev.label;
           if (!dev && !d.lost) {

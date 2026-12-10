@@ -6,6 +6,9 @@ const layers = new Map(); // id -> {el, kind, fade, end, start, loop}
 let z = 1;
 let sinkId = 'default';
 const router = new AudioRouter();
+// tell the main window when this screen's video sound device stops or comes back
+router.onState = (st) => send({ type: 'audio', state: st });
+router.onChange = (change) => send({ type: 'audio', change });
 // volume goes through a Web Audio gain when the sound is routed to an output
 const getVol = (l) => (l.gain ? l.gain.gain.value : l.el.volume);
 const setVol = (l, v) => { if (l.gain) l.gain.gain.value = v; else l.el.volume = v; };
