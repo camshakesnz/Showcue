@@ -133,12 +133,16 @@ Use a linked cue when the same cue appears more than once, like walk-in music at
 | Space | GO |
 | Esc | Panic: fades everything out. Press twice to stop immediately. While it fades, the PANIC button counts down and fills, a red banner shows across the top, and each fading cue in Active cues is marked **fading out**. |
 | P | Pause or resume everything |
-| ↑ / ↓ | Move the standby cue |
+| ↑ / ↓ | Move the standby cue (Show mode) |
+| [ / ] | Move the standby cue, in either mode |
+| Return | Make the selected cue the standby cue |
 | Cmd/Ctrl+E | Switch between Edit and Show mode. Show mode hides the editing tools and locks the list. |
 | Cmd/Ctrl+. | Stop everything |
 | Cmd/Ctrl+B | Open the button panel |
 | Cmd/Ctrl+K | Pre-show check |
 | Cmd/Ctrl+1…9 | Switch cue list |
+
+**Standby follows selection** (on by default): clicking a cue makes it the standby cue. Turn it off with the chip at the right of the cue list tabs, in **Show › Standby Follows Selection**, or in **Settings › General**. Then clicking only selects a cue, so you can look ahead or fix a cue without losing your place: GO still fires the standby cue. Press **Return** (or right-click › **Set as standby**) to make the selected cue standby, for example to jump ahead when the show is ahead of you. The standby cue has the green ▶ and a green tint, and the selected cue is blue. The setting is saved with the show.
 
 The **STANDBY** box shows the next cue and its notes, so you can use the notes for reminders. A long name shrinks to fit, then wraps onto two lines, and long notes scroll. Drag the bar under the top area to make it taller; the name grows with it, which is handy for reading from a distance. The **RUNNING** box counts down the current track.
 

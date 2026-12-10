@@ -577,3 +577,9 @@ body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select:
 .act.fading .bar > div { background: #ef4444 !important; }
 .act.fading { animation: actfade 1s ease-in-out infinite alternate; }
 @keyframes actfade { from { opacity: 1; } to { opacity: .55; } }
+
+/* standby vs selection */
+#cueBody tr.playhead:not(.selected) td { background: rgba(34, 197, 94, .10); }
+#cueBody tr.playhead.selected td { background: #24513f; }
+.ltab.lfollow { margin-left: auto; font-weight: 500; font-size: 11px; border-style: dashed; }
+.ltab.lfollow.off2 { color: #fcd34d; border-color: #92400e; border-style: solid; }

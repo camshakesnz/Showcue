@@ -519,7 +519,8 @@ function renderListTabs() {
     return `<div class="ltab ${l === activeList() ? 'on' : ''}" data-list="${esc(l.id)}" title="${n < 9 ? 'Cmd/Ctrl+' + (n + 1) : ''}${ph ? ' · standby ' + esc(ph.number || ph.name) : ''}">
       ${running.has(l.id) ? '<span class="ldot"></span>' : ''}<span class="lname">${esc(l.name)}</span>${many && l !== activeList() && ph ? `<span class="lsb">${esc(ph.number || '')}</span>` : ''}
       ${many && l === activeList() ? '<span class="lx edit-only" title="Delete this list">✕</span>' : ''}</div>`;
-  }).join('') + '<div class="ltab ladd edit-only" title="New cue list">+ List</div>';
+  }).join('') + '<div class="ltab ladd edit-only" title="New cue list">+ List</div>'
+    + `<div class="ltab lfollow ${standbyFollows() ? 'on2' : 'off2'}" title="${standbyFollows() ? 'Clicking a cue makes it the standby cue. Click to change: then clicking only selects, and Return makes the selected cue standby.' : 'Clicking a cue only selects it. Return (or right-click › Set as standby) makes it the standby cue; [ and ] move standby. Click to make standby follow selection again.'}">${standbyFollows() ? 'Standby follows selection' : 'Standby: fixed · Return = set'}</div>`;
   if (box._html !== html) { box.innerHTML = html; box._html = html; }
 }
 function addList() {
@@ -555,6 +556,7 @@ $('#listTabs').addEventListener('click', (e) => {
   const t = e.target.closest('.ltab');
   if (!t) return;
   if (t.classList.contains('ladd')) { addList(); return; }
+  if (t.classList.contains('lfollow')) { setStandbyFollows(!standbyFollows()); return; }
   const L = listById(t.dataset.list);
   if (!L) return;
   if (e.target.classList.contains('lx')) { deleteList(L); return; }
@@ -788,7 +790,7 @@ function select(id, opts = {}) {
   state.selectedId = id;
   const f = id && findCue(id);
   if (f && f.parent) state.collapsed.delete(f.parent.id);
-  if (f && opts.movePlayhead !== false) {
+  if (f && (opts.movePlayhead ?? standbyFollows())) {
     const top = f.parent ? f.parent : f.cue;
     const idx = state.show.cues.indexOf(top);
     if (idx >= 0) state.playhead = idx;
@@ -798,13 +800,32 @@ function select(id, opts = {}) {
   const tr = document.querySelector(`#cueBody tr[data-id="${id}"]`);
   if (tr) tr.scrollIntoView({ block: 'nearest' });
 }
+// Standby follows selection (the default): clicking a cue makes it the standby cue. Turned off,
+// clicking only selects (to look at or edit), and standby moves with GO, [ and ], or Return / "Set as
+// standby" on the selected cue – so the operator can look ahead or fix a cue without losing their place.
+function standbyFollows() { return state.show.settings.standbyFollowsSelection !== false; }
+function setStandbyFollows(on) {
+  state.show.settings.standbyFollowsSelection = !!on; markDirty();
+  log(on ? 'Standby follows selection: on (clicking a cue makes it standby)' : 'Standby follows selection: off (click to select, Return to make standby)');
+  renderListTabs();
+  const cb = $('#setStandbyFollow'); if (cb) cb.checked = !!on;
+}
+// make the selected cue (or the timeline group it is in) the standby cue
+function standbyToSelected() {
+  const f = selected();
+  if (!f || controlBlocked('Standby')) return;
+  const top = f.parent ? f.parent : f.cue;
+  const idx = state.show.cues.indexOf(top);
+  if (idx >= 0) setPlayhead(idx); else log('That cue is inside a timeline – standby can only be on a top-level cue', 'err');
+}
 function setPlayhead(idx, opts = {}) {
   const cues = state.show.cues;
   const n = cues.length;
   const old = state.playhead, oldSel = state.selectedId;
   state.playhead = Math.max(0, Math.min(n, idx));
   const c = cues[state.playhead];
-  state.selectedId = c ? c.id : state.selectedId;
+  // the selection moves with standby, unless standby is set not to follow it
+  if (standbyFollows() || !oldSel || !findCue(oldSel)) state.selectedId = c ? c.id : state.selectedId;
   if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'playhead', listId: activeList().id, idx: state.playhead });
   // only touch the rows that changed – GO must stay quick on long lists
   if (!updatePlayheadRows(old, oldSel)) renderList(); else renderStandby();
@@ -944,7 +965,7 @@ function insertCue(cue, opts = {}) {
     sel.list.splice(sel.index + 1, 0, cue);
   } else state.show.cues.push(cue);
   markDirty();
-  select(cue.id, { movePlayhead: true });
+  select(cue.id);
 }
 function addCue(type, opts = {}) {
   if (state.mode === 'show') return;
@@ -1636,6 +1657,8 @@ async function openSettings() {
       <div class="field"><label>GO double-press guard (s)</label><input id="setGuard" type="number" step="0.1" value="${sh.goGuard}"></div>
       <div class="field"><label>Panic fade (s)</label><input id="setPanic" type="number" step="0.1" value="${sh.panicFade}"></div>
     </div>
+    <div class="check"><input type="checkbox" id="setStandbyFollow" ${sh.standbyFollowsSelection !== false ? 'checked' : ''}><label for="setStandbyFollow">Standby follows selection</label></div>
+    <div class="help">On: clicking a cue makes it the standby cue. Off: clicking only selects a cue, so you can look ahead or edit without losing your place; press Return (or right-click › Set as standby) to make the selected cue standby, and [ / ] to move standby.</div>
     <h4>Show files</h4>
     <div class="row2">
       <div class="field"><label>Autosave the show file every (minutes, 0 = off)</label><input id="setAutosave" type="number" min="0" step="1" value="${Number(s.autosaveMinutes ?? 1)}"></div>
@@ -1786,6 +1809,7 @@ async function openSettings() {
     $('#setTitle', root).oninput = (e) => { state.show.title = e.target.value; markDirty(); };
     $('#setGuard', root).oninput = (e) => { sh.goGuard = Number(e.target.value) || 0; markDirty(); };
     $('#setPanic', root).oninput = (e) => { sh.panicFade = Number(e.target.value) || 0; markDirty(); };
+    $('#setStandbyFollow', root).onchange = (e) => setStandbyFollows(e.target.checked);
     $('#setOscHelp', root).onclick = oscHelp;
     $('#setDone', root).onclick = () => { closeModal(); renderAll(); };
   });
@@ -1917,6 +1941,8 @@ document.addEventListener('keydown', (e) => {
   if (!mod && LightUI.handleKey(e)) { e.preventDefault(); return; }
   if (LightUI.tab !== 'cues') return;
   if (!mod && Timeline.handleKey(e)) { e.preventDefault(); return; }
+  if (!mod && !e.altKey && (e.key === '[' || e.key === ']')) { e.preventDefault(); controlBlocked('Standby') || setPlayhead(state.playhead + (e.key === ']' ? 1 : -1)); return; }
+  if (e.key === 'Enter' && !mod && !e.altKey) { e.preventDefault(); standbyToSelected(); return; }
   if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); moveCue(1); return; }
   if (e.key === 'ArrowUp' && e.altKey) { e.preventDefault(); moveCue(-1); return; }
   if (e.key === 'ArrowDown') { e.preventDefault(); state.mode === 'show' ? (controlBlocked('Standby') || setPlayhead(state.playhead + 1)) : moveSelection(1); return; }
@@ -1959,6 +1985,10 @@ window.api.onMenu(async (cmd) => {
     case 'duplicate-linked': CueLib.duplicateLinked(); break;
     case 'paste-linked': pasteCue({ linked: true }); break;
     case 'cue-library': CueLib.open(); break;
+    case 'standby-selected': standbyToSelected(); break;
+    case 'standby-next': if (!controlBlocked('Standby')) setPlayhead(state.playhead + 1); break;
+    case 'standby-prev': if (!controlBlocked('Standby')) setPlayhead(state.playhead - 1); break;
+    case 'standby-follow': setStandbyFollows(!standbyFollows()); break;
     case 'layout-reset': Layout.resetAll(); log('Panel sizes reset'); break;
     case 'toggle-mode': setMode(state.mode === 'show' ? 'edit' : 'show'); break;
     case 'settings': openSettings(); break;
