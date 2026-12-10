@@ -39,11 +39,23 @@ const MediaCheck = {
 
   mediaCues() { return allCues().filter((c) => (c.type === 'audio' || c.type === 'video') && c.file && !c.playlist && !state.missing.has(c.id)); },
 
+  // the files in every playlist cue's folder
+  async playlistFiles() {
+    const out = new Map(); // path -> [cue labels]
+    for (const c of allCues().filter((x) => x.type === 'audio' && x.playlist && x.file)) {
+      let files = [];
+      try { files = await window.api.listAudioInFolder(resolvePath(c.file)); } catch (e) {}
+      for (const f of files) { if (!out.has(f)) out.set(f, []); out.get(f).push(c.number || c.name); }
+    }
+    return out;
+  },
+
   async checkCues() {
     if (this.running) return;
     this.running = true;
     try {
-      const paths = [...new Set(this.mediaCues().map((c) => resolvePath(c.file)))].filter((p) => !this.checked.has(p));
+      this.inPlaylists = await this.playlistFiles();
+      const paths = [...new Set([...this.mediaCues().map((c) => resolvePath(c.file)), ...this.inPlaylists.keys()])].filter((p) => !this.checked.has(p));
       let changed = false;
       for (const p of paths) {
         // never compete with a running show for the disk and decoder
@@ -72,7 +84,8 @@ const MediaCheck = {
   async open(only) {
     const ff = await window.api.ffmpegPath();
     const list = only && only.length ? only : [...state.unplayable.keys()];
-    const usedBy = (p) => allCues().filter((c) => c.file && !c.playlist && resolvePath(c.file) === p).map((c) => c.number || c.name);
+    this.inPlaylists = await this.playlistFiles();
+    const usedBy = (p) => [...allCues().filter((c) => c.file && !c.playlist && resolvePath(c.file) === p).map((c) => c.number || c.name), ...(this.inPlaylists.get(p) || []).map((n) => n + ' (playlist)')];
     openModal(`<h2>Media ShowCue can’t play</h2>
       ${list.length ? `<div class="help">These files were tested by actually decoding them on this computer. Converting makes a copy next to the original (<i>name (ShowCue).mp4/.wav/.webm</i>) and points the cues at the copy. The original is left alone.
         Video becomes H.264 (or VP9 with transparency if the source has an alpha channel); audio becomes 24-bit WAV.</div>
@@ -124,7 +137,8 @@ const MediaCheck = {
     state.unplayable.delete(path);
     this.checked.delete(path);
     markDirty(); refreshMedia();
-    log(`Converted ${baseName(path)} → ${baseName(r.out)} (${n} cue${n === 1 ? '' : 's'} updated)`);
+    const pl = this.inPlaylists && this.inPlaylists.get(path);
+    log(`Converted ${baseName(path)} → ${baseName(r.out)} (${n} cue${n === 1 ? '' : 's'} updated${pl ? `; playlist${pl.length === 1 ? '' : 's'} ${pl.join(', ')} will play the converted copy` : ''})`);
     await this.checkFiles([r.out]);
     return true;
   }

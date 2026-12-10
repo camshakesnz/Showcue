@@ -274,6 +274,8 @@ const engine = new Engine({
   destination: (id) => { const d = state.show.settings.oscDestinations || []; return d.find((x) => x.id === id) || d[0] || null; },
   ensureOutput,
   log: (m, cls) => log(m, cls),
+  // a playlist track that won't play: list it with the other media that needs converting
+  unplayable: (p, why) => { if (/can.t play/.test(why) && !state.unplayable.has(p)) { state.unplayable.set(p, 'audio format not supported'); renderPills(); } },
   changed: () => { scheduleRowState(); if (window.Timeline) Timeline.requestDraw(); }
 });
 
@@ -652,7 +654,9 @@ function renderPills() {
   pm.textContent = `${state.missing.size} missing file${state.missing.size === 1 ? '' : 's'}`;
   pm.classList.toggle('hidden', state.missing.size === 0);
   const pu = $('#pillUnplayable');
-  const nu = allCues().filter((c) => cueProblem(c)).length;
+  // cues that can't play, plus playlist tracks that can't (they have no cue of their own)
+  const cuePaths = new Set(allCues().filter((c) => c.file && !c.playlist).map((c) => resolvePath(c.file)));
+  const nu = allCues().filter((c) => cueProblem(c)).length + [...state.unplayable.keys()].filter((p) => !cuePaths.has(p)).length;
   pu.textContent = `${nu} can’t play`;
   pu.classList.toggle('hidden', nu === 0);
   if (window.LinkCtl) LinkCtl.renderPill();

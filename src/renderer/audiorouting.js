@@ -120,7 +120,7 @@
           if (d.closing) continue;
           const st = d.ctx.state;
           if (d.probing) {
-            if (st === 'running') { d.probing = false; d.rescued = false; d.lost = false; d.stuckSince = 0; d.backoff = 0; this.report({ back: [{ key: d.key, label: d.label }] }); }
+            if (st === 'running') { d.probing = false; d.rescued = false; d.lost = false; d.stuckSince = 0; d.backoff = 0; this.kickLater(d); this.report({ back: [{ key: d.key, label: d.label }] }); }
             else if (now - d.probeAt > 2500) { d.probing = false; await this.rescue(d, now); }
             continue;
           }
@@ -139,6 +139,13 @@
           if (now - d.stuckSince > 2000 && d.ctx.setSinkId) await this.rescue(d, now);
         }
       } catch (e) {} finally { this._dogBusy = false; }
+    }
+    // Media that was playing into a device while it was away can stay stalled once it's back. Nudging
+    // it (pause, then play) gets it moving again. this.kick(ctx) is set by whoever owns the media.
+    kickLater(d) {
+      if (!this.kick) return;
+      const ctx = d.ctx;
+      setTimeout(() => { try { if (ctx.state !== 'running') ctx.resume().catch(() => {}); this.kick(ctx); } catch (e) {} }, 300);
     }
     nextBackoff(d) { d.backoff = Math.min(60000, (d.backoff || 2500) * 2); return d.backoff; }
     async present(key) { const list = await this.outputDevices(); return !list || list.some((x) => x.deviceId === key); }
@@ -187,6 +194,7 @@
             d.ctx.resume().catch(() => {});
           }
         }
+        for (const b of back) { const d = this.devices.get(b.key); if (d) this.kickLater(d); }
         if ((lost.length || back.length) && this.onChange) this.onChange({ lost, back });
       } finally { this._checking = false; }
     }

@@ -576,7 +576,11 @@ function registerIpc() {
   });
   ipcMain.handle('media:list-folder', (e, folder) => {
     try {
-      return fs.readdirSync(folder).filter((n) => !n.startsWith('.') && ['wav', 'wave', 'mp3', 'm4a', 'aac', 'aif', 'aiff', 'flac', 'ogg'].includes(path.extname(n).slice(1).toLowerCase()))
+      const names = fs.readdirSync(folder).filter((n) => !n.startsWith('.') && ['wav', 'wave', 'mp3', 'm4a', 'aac', 'aif', 'aiff', 'flac', 'ogg'].includes(path.extname(n).slice(1).toLowerCase()));
+      // a file converted by Check & Convert ("Song (ShowCue).wav") plays in place of its original
+      const stem = (n) => n.slice(0, n.length - path.extname(n).length);
+      const converted = new Set(names.filter((n) => / \(ShowCue\)$/.test(stem(n))).map((n) => stem(n).replace(/ \(ShowCue\)$/, '').toLowerCase()));
+      return names.filter((n) => / \(ShowCue\)$/.test(stem(n)) || !converted.has(stem(n).toLowerCase()))
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((n) => path.join(folder, n));
     } catch (err) { return []; }
   });

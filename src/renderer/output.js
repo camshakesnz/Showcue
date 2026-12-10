@@ -9,6 +9,12 @@ const router = new AudioRouter();
 // tell the main window when this screen's video sound device stops or comes back
 router.onState = (st) => send({ type: 'audio', state: st });
 router.onChange = (change) => send({ type: 'audio', change });
+router.kick = (ctx) => {
+  for (const l of layers.values()) {
+    if (l.kind !== 'video' || !l.src || l.src.context !== ctx || l.el.paused || l.el.ended) continue;
+    try { l.el.pause(); l.el.play().catch(() => {}); } catch (e) {}
+  }
+};
 // volume goes through a Web Audio gain when the sound is routed to an output
 const getVol = (l) => (l.gain ? l.gain.gain.value : l.el.volume);
 const setVol = (l, v) => { if (l.gain) l.gain.gain.value = v; else l.el.volume = v; };

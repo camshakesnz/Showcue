@@ -201,7 +201,8 @@ class AudioInstance extends Instance {
     const name = String(path).split(/[\\/]/).pop();
     this.badTracks = this.badTracks || new Set();
     this.badTracks.add(path);
-    this.engine.log(`${this.label}: skipped ${name} (${why})`, 'err');
+    this.engine.log(`${this.label}: skipped ${name} (${why})${/can.t play/.test(why) ? ' – convert it with File › Check & Convert Media' : ''}`, 'err');
+    if (this.engine.host.unplayable) { try { this.engine.host.unplayable(path, why); } catch (e) {} }
     const at = this.plIndex;
     this.files = (this.files || this.playlist).filter((f) => !this.badTracks.has(f));
     this.playlist = this.playlist.filter((f) => !this.badTracks.has(f));
@@ -601,6 +602,15 @@ class Engine {
   constructor(host) {
     this.host = host; // { getCues, resolvePath, destination, ensureOutput, log, changed }
     this.router = new AudioRouter();
+    // an audio device came back: restart whatever was playing into it, so nobody has to pause and resume
+    this.router.kick = (ctx) => {
+      let n = 0;
+      for (const i of this.instances) {
+        if (!i.live || i.state !== 'running' || i.paused || i.ctx !== ctx || !i.el) continue;
+        try { i.el.pause(); i.el.play().catch(() => {}); for (const o of i.outgoing || []) { o.el.pause(); o.el.play().catch(() => {}); } n++; } catch (e) {}
+      }
+      if (n) this.log(`Restarted ${n} sound${n === 1 ? '' : 's'} on the reconnected audio device`);
+    };
     this.instances = [];
     this.videos = new Map();
     this.prepared = new Map();

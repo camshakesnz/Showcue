@@ -509,7 +509,7 @@ ShowCue checks every media file by decoding it on this computer, not by trusting
 
 - **What it flags:** files it can't play, such as ProRes video, AIFF audio and some other codecs. They're marked **⚠ can't play** in the cue list, and a red pill appears in the top bar. Adding such a file opens the converter straight away.
 - **Seeing everything:** the Audio and Video tabs list every file with its status (see [Screens](#screens)).
-- **Converting (File › Check & Convert Media…):** makes a copy next to the original and points the cues at the copy. The original is left alone. The bundled ffmpeg is used, or the system's own.
+- **Converting (File › Check & Convert Media…):** makes a copy next to the original and points the cues at the copy. The original is left alone. The bundled ffmpeg is used, or the system's own. Files inside **playlist folders** are checked too, and a playlist track that gets skipped because it can't play is added to the **can't play** pill. Once converted, the playlist plays the converted copy ("Song (ShowCue).wav") in place of the original.
   - Video becomes H.264 `.mp4`.
   - Video with transparency, such as ProRes 4444, becomes VP9 `.webm`, which keeps the alpha.
   - Audio becomes 24-bit `.wav`.
@@ -526,6 +526,7 @@ Formats that play: WAV, MP3, AAC/M4A, FLAC, Ogg/Opus; H.264, HEVC (on supported 
 - **Crashes:** if a video screen crashes, it restarts by itself.
 - **Audio interface unplugged:** a red banner names the interface and the outputs it carried, and the audio pill turns red. Those outputs keep running silently so cues stay in time, and sound returns, in the right place, the moment the interface is plugged back in. In Settings you can instead send it to the computer's own output until it's back.
 - **Audio device stops responding** (macOS switching devices, a network or Dante change, a busy interface): until now this froze every sound on that device, and every video whose sound goes through it, and new cues wouldn't move either. Now, if a device hasn't recovered within about 2 seconds, ShowCue moves it to a silent output so everything keeps running in time. A red **AUDIO DEVICE STOPPED RESPONDING** banner and a log line tell you, and ShowCue keeps retrying the real device (2.5 s, then 5 s, and so on, up to once a minute), so the sound comes back by itself when it works. Device stops and restarts are written to the log, for working out later what happened.
+- **When an interface comes back** (plugged in again, or Dante reconnects after a reboot), whatever was playing into it is restarted on it by itself, so you don't need to pause and resume.
 - **Changing audio outputs mid-show:** running cues are moved onto their new outputs, so they keep sounding. A cue whose output moved to a different interface finishes where it is.
 - **Display unplugged:** that screen's picture is hidden, rather than landing on top of the operator's screen, and a red banner shows. Sound keeps playing. When the display is plugged back in, the picture returns full-screen, still playing. A screen that was opened before its display was connected moves onto the display as soon as it appears.
 - **Sliders let go of the keyboard** as soon as you release them, so arrow keys, Page Down or Home meant for something else can't quietly move the last fader you touched.

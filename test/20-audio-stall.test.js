@@ -35,7 +35,7 @@ module.exports = async function (h) {
  broken=false;
  const t0=Date.now(); while(Date.now()-t0<20000 && d.rescued) await sleep(250);
  R.backAfter=(Date.now()-t0)/1000; R.backRescued=!!d.rescued; R.backSink=typeof ctx.sinkId; R.backState=ctx.state;
- R.logBack=logs().some(t=>/working again/.test(t));
+ R.logBack=logs().some(t=>/working again/.test(t)); await sleep(600); R.kicked=logs().some(t=>/Restarted 2 sounds/.test(t));
  await sleep(300); R.alertGone=!document.getElementById('alertBanner').textContent.includes('AUDIO DEVICE STOPPED RESPONDING');
  const p2=inst('a1').position(); await sleep(800); R.moveEnd=inst('a1').position()-p2;
  } catch(e){R.err=String(e.stack||e)}
@@ -50,5 +50,6 @@ module.exports = async function (h) {
   h.check(R.a2pos > 0.7, `GO still works while the device is stalled (${(R.a2pos || 0).toFixed(2)} s)`);
   h.check(R.alert && R.logStalled, 'the operator is told (banner and log)');
   h.check(!R.backRescued && R.backSink === 'string' && R.backState === 'running' && R.logBack, `when the device works again the sound goes back to it (${(R.backAfter || 0).toFixed(1)} s)`);
+  h.check(R.kicked, 'what was playing is restarted on the device by itself (no pause / resume needed)');
   h.check(R.alertGone && R.moveEnd > 0.5, 'the banner clears and playback carries on');
 };
