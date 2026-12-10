@@ -270,6 +270,10 @@
       c.lineWidth = 3; c.strokeStyle = '#262b33';
       c.beginPath(); c.arc(x, y, g.r + 3.5, 0, Math.PI * 2); c.stroke();
       if (dim > 0.004) { c.strokeStyle = '#eef0f4'; c.beginPath(); c.arc(x, y, g.r + 3.5, -Math.PI / 2, -Math.PI / 2 + dim * Math.PI * 2); c.stroke(); }
+      if (v._park !== undefined) { // parked: an amber square round it, and a P
+        c.lineWidth = 2; c.strokeStyle = '#f59e0b'; c.strokeRect(x - g.r - 5, y - g.r - 5, (g.r + 5) * 2, (g.r + 5) * 2);
+        c.fillStyle = '#f59e0b'; c.font = '700 9px system-ui'; c.textAlign = 'center'; c.fillText('P', x + g.r + 5, y - g.r - 6);
+      }
       if (sel.includes(f.id)) { c.lineWidth = 2; c.strokeStyle = '#facc15'; c.beginPath(); c.arc(x, y, g.r + 7.5, 0, Math.PI * 2); c.stroke(); }
       c.lineWidth = 1;
       const lum = (dim > 0.004 ? 0.35 + 0.65 * dim : 0.1) * (0.3 * col.r + 0.59 * col.g + 0.11 * col.b);
@@ -382,6 +386,7 @@
     for (const bl of [$('#progBlind'), $('#palBlind')]) if (bl) { bl.classList.toggle('on', lighting.blind); bl.textContent = lighting.blind ? 'Blind ON' : 'Blind'; }
     const dm = $('#progDmx'); if (dm) { const on = !!state.settings.dmxEnabled; dm.classList.toggle('live', on); dm.textContent = on ? 'DMX: LIVE' : 'DMX: OFF'; }
     const bo = $('#progBlackout'); if (bo) bo.classList.toggle('danger', lighting.blackout);
+    for (const pk of [$('#progPark'), $('#palPark')]) if (pk) { const n = lighting.park.size; pk.classList.toggle('on', n > 0); pk.textContent = n ? `Parked (${n})…` : 'Park…'; }
     const ar = $('#plotArrange'); if (ar) ar.classList.toggle('on', ui.arrange);
     const lb = $('#plotLabels'); if (lb) lb.classList.toggle('on', ui.labels);
   }
@@ -832,7 +837,14 @@
       box.appendChild(r);
       if (pal.kind === 'colour') box.appendChild(field('Colour (used for any fixture type without its own values)', bindInput(pal, 'hex', { placeholder: '#ff0000', after: () => { if (F.hexToRgb(pal.hex)) lighting.refreshPalette(pal.id); renderPalettesSoon(); } })));
       if (pal.kind === 'intensity') { const g = pal.generic = pal.generic || { dimmer: 1 }; box.appendChild(slider('Level for every fixture', g.dimmer, (x) => { g.dimmer = x; for (const k of Object.keys(pal.byFixture || {})) pal.byFixture[k].dimmer = x; for (const k of Object.keys(pal.byType || {})) pal.byType[k].dimmer = x; markDirty(); lighting.refreshPalette(pal.id, 0); renderPalettesSoon(); })); }
-      box.appendChild(el(`<div class="help">Used by ${countUses(pal.id)} cue(s). Changes show on stage straight away wherever this palette is live.</div>`));
+      const users = cuesUsingPalette(pal.id);
+      const ub = el(`<div class="help">${users.length ? `Used by ${users.length} cue${users.length === 1 ? '' : 's'}:` : 'Not used by any cue yet.'} Changes show on stage straight away wherever this palette is live.</div>`);
+      if (users.length) {
+        const chips = el('<div class="lpals"></div>');
+        for (const c of users) { const L0 = listOfCue(c); const chip = el(`<button class="lpal" title="${esc((L0 ? L0.name + ' · ' : '') + (c.name || ''))} – click to select it in the cue list">${esc(c.number || c.name || '?')}</button>`); chip.onclick = () => { setTab('cues'); select(c.id, { movePlayhead: false }); }; chips.appendChild(chip); }
+        ub.appendChild(chips);
+      }
+      box.appendChild(ub);
       box.appendChild(el('<h4>Per fixture type</h4>'));
       box.appendChild(el('<div class="help">Each fixture type can have its own values for this palette – e.g. a pink that really looks pink on the wash lights. Edit opens them in the Programmer.</div>'));
       for (const [tk, infs] of typesPatched()) {
@@ -1435,15 +1447,26 @@
     for (const f of feats) parts.push(`${f} values`);
     return parts.join(' · ');
   }
+  // the palettes a light cue (or look) uses: [{ id, kind, name }] in the order they appear
+  function palettesIn(light) {
+    const out = new Map();
+    const scan = (spec) => { for (const [k, v] of Object.entries(spec || {})) if (k[0] === '@' && v && v.p && !out.has(v.p)) { const p = lighting.palette(v.p); out.set(v.p, { id: v.p, kind: k.slice(1), name: p ? p.name : '(deleted palette)' }); } };
+    for (const spec of Object.values((light && light.groups) || {})) scan(spec);
+    for (const spec of Object.values((light && light.fixtures) || {})) scan(spec);
+    return [...out.values()];
+  }
+  // the light cues that use a palette
+  function cuesUsingPalette(pid) { return allCues().filter((c) => c.type === 'light' && palettesIn(c.light).some((p) => p.id === pid)); }
   function lightSummary(light) {
     if (!light) return 'empty';
+    const pals = palettesIn(light).map((p) => p.name);
     const g = Object.keys(light.groups || {}).length, f = Object.keys(light.fixtures || {}).length, fx = (light.fx || []).length;
     const bits = [];
     if (g) bits.push(`${g} group${g === 1 ? '' : 's'}`);
     if (f) bits.push(`${f} fixture${f === 1 ? '' : 's'}`);
     if (fx) bits.push(`${fx} FX`);
     if (light.block) bits.push('block');
-    return (bits.join(', ') || 'empty') + ` · ${Number(light.fade) || 0}s`;
+    return (pals.length ? pals.join(', ') + ' — ' : '') + (bits.join(', ') || 'empty') + ` · ${Number(light.fade) || 0}s`;
   }
   function inspectLight(ins, c) {
     const lt = c.light = c.light || emptyLight();
@@ -1457,6 +1480,16 @@
     ins.appendChild(r2);
     ins.appendChild(bindInput(lt, 'block', { type: 'checkbox', label: 'Block – everything not in this cue goes to its default' }));
     ins.appendChild(bindInput(lt, 'clearFx', { type: 'checkbox', label: 'Stop FX from earlier cues' }));
+    const pals = palettesIn(lt);
+    if (pals.length) {
+      const pb = el('<div class="lpals"><span class="lpals-h">Palettes used</span></div>');
+      for (const p of pals) {
+        const chip = el(`<button class="lpal k-${esc(p.kind)}" title="${esc(KIND_LABEL[p.kind] || p.kind)} palette – click to open it">${esc(p.name)}</button>`);
+        chip.onclick = () => { if (!lighting.palette(p.id)) return; ui.palEdit = { type: 'pal', id: p.id }; setTab('palettes'); };
+        pb.appendChild(chip);
+      }
+      ins.appendChild(pb);
+    }
     const list = el('<div class="lcontents"></div>');
     const row = (label, spec, del) => { const d = el(`<div class="lrow"><span class="lname">${esc(label)}</span><span class="ldesc">${esc(describeSpec(spec))}</span></div>`); const x = btn('✕', del, 'ghost'); x.title = 'Remove from this cue'; d.appendChild(x); list.appendChild(d); };
     for (const [gid, spec] of Object.entries(lt.groups || {})) { const g = lighting.group(gid); row(g ? `Group: ${g.name}` : 'Group (deleted)', spec, () => { delete lt.groups[gid]; markDirty(); renderInspector(); renderList(); }); }
@@ -1525,6 +1558,28 @@
 
   // ---------- Clear, like a console: first press clears the selection, the next clears the programmer ----------
   let lastClear = 0;
+  // Park: hold fixtures at a level on the rig (rehearsal face light etc.) without touching any cue
+  function parkDialog() {
+    const sel = lighting.selection.filter((fid) => lighting.info.has(fid));
+    const name = (fid) => { const f = lighting.fixture(fid); return f ? `${f.fid} ${f.name || ''}`.trim() : '?'; };
+    const parked = [...lighting.park.entries()];
+    const firstProg = sel.map((fid) => lighting.progValue(fid, 'dimmer')).find((v) => typeof v === 'number');
+    const lv0 = Math.round(((firstProg ?? (ui.parkLevel ?? 1))) * 100);
+    openModal(`<h2>Park fixtures</h2>
+      <div class="help">Parked fixtures stay at the level you set on the rig, whatever the cues, FX and programmer do. Use it to keep face light up while you program during rehearsals. Cues still keep and play their own values for these fixtures, and recording, Update and Grab from stage ignore the park. Parking isn’t saved with the show, and Grand Master and Blackout still apply.</div>
+      <div class="field"><label>Selected: ${sel.length ? esc(sel.map(name).join(', ')) : '<i>nothing selected</i>'}</label></div>
+      <div class="row2"><div class="field"><label>Park at (%)</label><input id="pkLevel" type="number" min="0" max="100" step="1" value="${lv0}"></div><div></div></div>
+      <div class="btnrow wrap"><button id="pkSet" class="primary" ${sel.length ? '' : 'disabled'}>Park selected</button><button id="pkOff" ${sel.some((f) => lighting.park.has(f)) ? '' : 'disabled'}>Release selected</button></div>
+      <h4 style="margin-top:14px">Parked now</h4>
+      ${parked.length ? `<table class="simple"><tr><th>Fixture</th><th>Level</th></tr>${parked.map(([fid, v]) => `<tr><td>${esc(name(fid))}</td><td>${Math.round(v * 100)}%</td></tr>`).join('')}</table>` : '<div class="help">Nothing is parked.</div>'}
+      <div class="modal-actions"><button id="pkAll" class="danger" ${parked.length ? '' : 'disabled'}>Release all</button><button id="pkClose">Close</button></div>`, (root) => {
+      const lvl = () => Math.max(0, Math.min(100, Number($('#pkLevel', root).value) || 0)) / 100;
+      $('#pkSet', root).onclick = () => { ui.parkLevel = lvl(); lighting.parkSet(sel, lvl()); log(`Parked ${sel.length} fixture${sel.length === 1 ? '' : 's'} at ${Math.round(lvl() * 100)}%`, 'err'); closeModal(); };
+      $('#pkOff', root).onclick = () => { lighting.parkRelease(sel); log(`Released ${sel.length} parked fixture${sel.length === 1 ? '' : 's'}`); closeModal(); };
+      $('#pkAll', root).onclick = () => { lighting.parkRelease(); log('Released all parked fixtures'); closeModal(); };
+      $('#pkClose', root).onclick = closeModal;
+    });
+  }
   function clearPress(src) {
     const t = performance.now(), quick = t - lastClear < 450; lastClear = t;
     if (lighting.selection.length && !quick) { lighting.select([]); toast('Selection cleared – Clear again (or double-click) clears the programmer'); return; }
@@ -1560,6 +1615,7 @@
     $('#palRecord').onclick = () => recordCueDialog();
     for (const id of ['#progUpdate', '#palUpdate']) { $(id).onclick = () => updateEditCue('merge'); $(id).oncontextmenu = editCueMenu; }
     $('#progGrab').onclick = grabStage; $('#palGrab').onclick = grabStage;
+    $('#progPark').onclick = parkDialog; $('#palPark').onclick = parkDialog;
     $('#palRecPal').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); ContextMenu.show(r.left, r.top - 4 - 5 * 30, ['intensity', 'colour', 'position', 'beam', 'all'].map((k) => ({ label: k === 'all' ? 'Preset (everything)' : KIND_LABEL[k] + ' palette', action: () => recordPaletteDialog(k) }))); };
     $('#palLocate').onclick = () => lighting.locate();
     $('#palClear').onclick = () => clearPress('Clear button');
@@ -1585,9 +1641,10 @@
         requestPlot();
       }
       if (what === 'palettes' && ui.tab === 'palettes') renderPalettes();
+      if (what === 'park') { renderSelBar(); requestPlot(); }
       if (what === 'patch') { if (ui.tab === 'patch') renderPatch(); if (ui.tab === 'programmer') renderProgrammer(); }
     });
   }
 
-  window.LightUI = { init, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
+  window.LightUI = { init, parkDialog, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
 })();

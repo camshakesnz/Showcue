@@ -351,6 +351,10 @@ Run it again after re-patching. It updates the palettes it made itself, and it n
 
 Clearing the programmer stops editing the cue. Fire the cue first to see the change in context; the programmer sits on top of what's on stage. Use **Blind** to adjust without the audience seeing.
 
+**Park (holding face light up while you program):** select fixtures and click **Park…** (Programmer or Palettes & FX), set a level and click **Park selected**. Parked fixtures stay at that level on the rig whatever the cues, FX and programmer do, so you can program the face light into your blue-outs during rehearsal without the dancers going dark. Only the rig output changes: cues keep and play their own values, and recording, Update and Grab from stage ignore the park. While anything is parked, an amber **PARKED** banner shows across the top with **Release all**, the button reads **Parked (n)…**, and parked fixtures have an amber square on the plot. Going into Show mode offers to release them, and the Pre-show check flags them. Parking isn't saved with the show. Grand Master and Blackout still apply. Companion: OSC `/action/park-release`, or the **Lights: release parked fixtures** button action.
+
+**Which palettes a cue uses:** the cue list's Target column starts with the palettes a light cue uses (e.g. "Pink, DS Centre — 3 groups · 2s"). The light cue inspector lists them as chips; click one to open that palette. A palette's editor lists every cue that uses it; click a cue number to jump to it.
+
 **Grab from stage:** select fixtures and click **Grab from stage** (just **Grab** on Palettes & FX). It copies what they're doing right now into the programmer, including values tracking in from earlier cues and any FX they're running, so you can tweak what you see and record it into a new cue or update one.
 
 - **Fade:** set one fade time, or separate times for intensity, colour, position and beam.

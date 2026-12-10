@@ -118,6 +118,9 @@
       this.progHex = new Map(); // fid -> last picked colour (for palette swatches)
       this.selection = [];
       this.gm = 1; this.blackout = false; this.blind = false;
+      // Park: fixtures held at a set intensity on the rig, whatever cues, FX and the programmer say.
+      // Only the output is changed: cues, recording and Grab from stage never see it. Not saved.
+      this.park = new Map(); // fid -> intensity 0..1
       this.out = new Map();     // universe -> Uint8Array
       this.sent = new Map();
       this.last = new Map();    // fid -> computed values (for the stage plot)
@@ -137,6 +140,7 @@
       this.order = L.fixtures.map((f) => f.id);
       for (const fid of [...this.stage.keys()]) if (!this.info.has(fid)) this.stage.delete(fid);
       for (const fid of [...this.prog.keys()]) if (!this.info.has(fid)) this.prog.delete(fid);
+      for (const fid of [...this.park.keys()]) if (!this.info.has(fid)) this.park.delete(fid);
       this.selection = this.selection.filter((f) => this.info.has(f));
       // universes no longer used go dark
       const used = new Set(this.universes());
@@ -340,6 +344,16 @@
       }
       if (!fids && !feature) this.progFx.clear();
       this.emit('programmer');
+    }
+    // ---------- park ----------
+    parkSet(fids, level) {
+      const lv = Math.max(0, Math.min(1, Number(level)));
+      for (const fid of fids || []) if (this.info.has(fid)) this.park.set(fid, lv);
+      this.emit('park');
+    }
+    parkRelease(fids) {
+      if (!fids) this.park.clear(); else for (const fid of fids) this.park.delete(fid);
+      this.emit('park');
     }
     progClear() { this.prog.clear(); this.progFx.clear(); this.progHex.clear(); this.emit('programmer'); }
     progValue(fid, attr) { // what the programmer holds (resolved), or undefined
@@ -646,13 +660,15 @@
         // position limits set in Patch: nothing (cue, FX or programmer) takes a fixture past them
         if (inf.fix.limits) { limitPos(inf, vals); if (stageVals) limitPos(inf, stageVals); }
         // vals = what you're programming (shown on the plot); outVals = what goes to the rig
-        const outVals = stageVals || vals;
+        let outVals = stageVals || vals;
+        const parked = this.park.get(fid);
+        if (parked !== undefined) outVals = { ...outVals, dimmer: parked };
         const dimPreview = F.clamp01(vals.dimmer || 0) * this.gm * (this.blackout ? 0 : 1);
         const dim = F.clamp01(outVals.dimmer || 0) * this.gm * (this.blackout ? 0 : 1);
         const out = { ...outVals };
         if (inf.fix.invertPan && out.pan !== undefined) out.pan = 1 - out.pan;
         if (inf.fix.invertTilt && out.tilt !== undefined) out.tilt = 1 - out.tilt;
-        this.last.set(fid, { ...vals, _dim: dimPreview });
+        this.last.set(fid, { ...vals, _dim: parked !== undefined ? dim : dimPreview, _park: parked });
         const b = buf(inf.uni);
         for (const [a, list] of Object.entries(inf.params)) {
           let v = a === 'dimmer' ? dim : F.clamp01(out[a] ?? inf.def[a] ?? 0);

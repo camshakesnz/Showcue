@@ -22,6 +22,9 @@ const Preshow = {
     if (bad.length) add('bad', `${bad.length} cue${bad.length === 1 ? '' : 's'} with media ShowCue can’t play`, bad.slice(0, 6).map((c) => c.number || c.name).join(', '), { label: 'Convert…', fn: () => MediaCheck.open() });
     else add('ok', 'All media plays on this computer');
 
+    // ---- lighting park ----
+    if (lighting.park.size) add('bad', `${lighting.park.size} lighting fixture${lighting.park.size === 1 ? ' is' : 's are'} parked`, 'Cues can’t change parked fixtures on the rig. Release them before the show.', { label: 'Release', fn: () => { lighting.parkRelease(); log('Released all parked fixtures'); closeModal(); Preshow.open(); } });
+
     // ---- audio ----
     let devices = [];
     try { devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput'); } catch (e) {}

@@ -291,6 +291,18 @@ const Alerts = {
     b.innerHTML = html; b.classList.toggle('hidden', !html);
   }
 };
+// Park banner: impossible to miss while anything is parked, with a one-click release
+lighting.onChange((what) => {
+  if (what !== 'park') return;
+  const n = lighting.park.size;
+  if (!n) { Alerts.clear('park'); renderPills(); return; }
+  const lv = [...new Set([...lighting.park.values()].map((v) => Math.round(v * 100) + '%'))].join(' / ');
+  Alerts.set('park', 'warn', `<b>PARKED</b> · ${n} fixture${n === 1 ? '' : 's'} held at ${lv} – cues don’t change ${n === 1 ? 'it' : 'them'} on the rig <button data-park="open">Parked…</button><button data-park="release" class="danger">Release all</button>`);
+});
+$('#alertBanner').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-park]'); if (!b) return;
+  if (b.dataset.park === 'release') { lighting.parkRelease(); log('Released all parked fixtures'); } else LightUI.parkDialog();
+});
 // an audio device's engine stopping or starting (logged, for working out what happened later)
 function audioStateChanged({ key, label, state: st }, where) {
   const name = label || (key ? 'audio interface' : 'computer’s default output');
@@ -1527,7 +1539,7 @@ const ACTIONS = [
   ['go', 'GO'], ['playhead-next', 'Standby next'], ['playhead-prev', 'Standby previous'],
   ['clear-audio', 'Clear all audio'], ['clear-video', 'Clear all video & slides'], ['clear-all', 'Clear audio + video'],
   ['pause', 'Pause / resume all'], ['panic', 'Panic (fade everything)'],
-  ['blackout', 'Lights: blackout on/off'], ['release-lights', 'Lights: release to defaults'], ['dmx-toggle', 'Lights: DMX output on/off']
+  ['blackout', 'Lights: blackout on/off'], ['release-lights', 'Lights: release to defaults'], ['park-release', 'Lights: release parked fixtures'], ['dmx-toggle', 'Lights: DMX output on/off']
 ];
 const ACTION_NEEDS_CUE = new Set(['cue-start', 'cue-toggle', 'cue-stop']);
 function liveByNumber(num) {
@@ -1552,6 +1564,7 @@ function runAction(a, opts = {}) {
     case 'pause': setPausedAll(!engine.paused, opts); break;
     case 'panic': panic(opts); break;
     case 'blackout': lighting.blackout = a.value !== undefined ? !!a.value : !lighting.blackout; log(lighting.blackout ? 'Lights: BLACKOUT' : 'Lights: blackout off', 'err'); mirror({ type: 'action', action: 'blackout', value: lighting.blackout }); break;
+    case 'park-release': if (lighting.park.size) { lighting.parkRelease(); log('Released all parked fixtures'); } break;
     case 'release-lights': lighting.releaseAll(fade); log('Lights released'); mirror({ type: 'action', action: 'release-lights', fade }); break;
     case 'dmx-toggle': applySettings({ dmxEnabled: !state.settings.dmxEnabled }); break;
   }
@@ -1912,6 +1925,8 @@ function showRelinkResults(results, files, folder) {
 
 // ---------------- mode ----------------
 function setMode(m) {
+  // parked fixtures are for rehearsals: offer to let them go before the show
+  if (m === 'show' && state.mode !== 'show' && lighting.park.size && confirm(`${lighting.park.size} fixture${lighting.park.size === 1 ? ' is' : 's are'} parked, so cues can’t change ${lighting.park.size === 1 ? 'it' : 'them'} on the rig.\n\nRelease ${lighting.park.size === 1 ? 'it' : 'them'} now? (Cancel keeps ${lighting.park.size === 1 ? 'it' : 'them'} parked.)`)) { lighting.parkRelease(); log('Released all parked fixtures'); }
   state.mode = m;
   document.body.classList.toggle('mode-show', m === 'show');
   document.body.classList.toggle('mode-edit', m === 'edit');
