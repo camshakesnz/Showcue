@@ -696,7 +696,8 @@ function renderActive() {
     const label = (i.parent ? (i.parent.number ? i.parent.number + ' › ' : '› ') : '') + (i.cue.name || '');
     const rem = Number.isFinite(dur) ? '-' + fmt(Math.max(0, dur - pos)) : '';
     const [kind, dest] = activeKind(i);
-    return `<div data-inst="${i.id}" class="act k-${i.kind} ${i.state === 'prewait' ? 'prewait' : ''} ${i.paused ? 'paused' : ''}">
+    const fading = i.state !== 'prewait' && (i.stopping || i.fadingOut || (i.parent && (i.parent.stopping || i.parent.fadingOut)));
+    return `<div data-inst="${i.id}" class="act k-${i.kind} ${i.state === 'prewait' ? 'prewait' : ''} ${i.paused ? 'paused' : ''} ${fading ? 'fading' : ''}">
       <div class="an">${esc(i.parent ? i.parent.cue.number : i.cue.number)}</div>
       <div class="aname"><span class="kb kb-${i.cue.type}">${kind}</span>${esc(label)}${i.state === 'prewait' ? ' (pre-wait)' : ''}${dest ? `<span class="adest">→ ${esc(dest)}</span>` : ''}</div>
       <div class="bar"><div style="width:${pct}%"></div></div>
@@ -719,9 +720,28 @@ function renderActive() {
     $('#nowTime').textContent = '–:––';
     $('#nowTime').classList.remove('ending');
   }
+  renderPanic();
   fitTopBar();
   $('#btnPause').textContent = engine.paused ? 'Resume all' : 'Pause all';
   $('#clock').textContent = new Date().toTimeString().slice(0, 8);
+}
+// PANIC feedback: the button counts down and fills while everything fades, with a banner across the top
+function renderPanic() {
+  const p = engine.panicStatus();
+  const btn = $('#btnPanic'), ban = $('#panicBanner');
+  const key = p ? (p.hard ? 'hard' : 'fade ' + p.remaining.toFixed(1)) : '';
+  if (btn._key === key) return;
+  btn._key = key;
+  btn.classList.toggle('panicking', !!p && !p.hard);
+  btn.classList.toggle('panic-hard', !!p && p.hard);
+  btn.style.setProperty('--p', p ? (p.progress * 100).toFixed(1) + '%' : '0%');
+  btn.textContent = !p ? 'PANIC' : p.hard ? 'STOPPED' : `FADING ${p.remaining.toFixed(1)}s`;
+  if (!p) { ban.classList.add('hidden'); ban.innerHTML = ''; return; }
+  ban.classList.remove('hidden');
+  ban.className = p.hard ? 'hard' : '';
+  ban.innerHTML = p.hard
+    ? '<b>PANIC</b> – everything stopped'
+    : `<b>PANIC</b> – fading everything out… ${p.remaining.toFixed(1)} s<span class="sp"></span><span class="hint">Press PANIC (Esc) again to stop now</span><div class="pb"><div style="width:${(p.progress * 100).toFixed(1)}%"></div></div>`;
 }
 setInterval(renderActive, 100);
 setInterval(async () => { state.dmx = await window.api.dmxStatus(); renderPills(); }, 2000);

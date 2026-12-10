@@ -561,3 +561,19 @@ body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select:
 .libtable .libacts { text-align: right; white-space: nowrap; }
 .libtable .libacts button { font-size: 11px; padding: 3px 8px; margin-left: 4px; }
 .modal-box:has(.libtable) { width: 900px; }
+
+/* PANIC feedback */
+#btnPanic { position: relative; min-width: 112px; white-space: nowrap; }
+#btnPanic.panicking { background: linear-gradient(90deg, #ef4444 var(--p, 0%), #7f1d1d var(--p, 0%)); border-color: #fca5a5; animation: panicflash .5s steps(2, jump-none) infinite; font-variant-numeric: tabular-nums; }
+#btnPanic.panic-hard { background: #dc2626; border-color: #fff; }
+@keyframes panicflash { 0% { box-shadow: 0 0 0 0 rgba(239,68,68,.0); } 100% { box-shadow: 0 0 0 4px rgba(239,68,68,.85); } }
+#panicBanner { position: relative; display: flex; align-items: center; gap: 10px; padding: 8px 14px 12px; font-size: 16px; background: #7f1d1d; color: #fff; border-bottom: 1px solid var(--bad); animation: lbpulse .5s ease-in-out infinite alternate; font-variant-numeric: tabular-nums; }
+#panicBanner.hard { background: #dc2626; animation: none; }
+#panicBanner .sp { flex: 1; }
+#panicBanner .hint { font-size: 12px; opacity: .85; }
+#panicBanner .pb { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(0,0,0,.35); }
+#panicBanner .pb > div { height: 100%; background: #fca5a5; }
+.act.fading .aname::after { content: '  fading out'; color: #fca5a5; font-weight: 600; }
+.act.fading .bar > div { background: #ef4444 !important; }
+.act.fading { animation: actfade 1s ease-in-out infinite alternate; }
+@keyframes actfade { from { opacity: 1; } to { opacity: .55; } }

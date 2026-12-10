@@ -255,6 +255,7 @@ class AudioInstance extends Instance {
   }
   currentDb() { return this.gain ? gainToDb(this.gain.gain.value) : this.level; }
   fadeTo(db, seconds, stopAfter) {
+    if (stopAfter) this.fadingOut = true;
     if (!this.gain) { if (stopAfter) this.finish(); return; }
     const ctx = this.ctx;
     const p = this.gain.gain;
@@ -282,7 +283,7 @@ class AudioInstance extends Instance {
   }
   pause() { super.pause(); if (this.el) this.el.pause(); for (const o of this.outgoing || []) { try { o.el.pause(); } catch (e) {} } }
   resume() { super.resume(); if (this.el && this.state === 'running') this.el.play().catch(() => {}); for (const o of this.outgoing || []) { try { o.el.play().catch(() => {}); } catch (e) {} } }
-  stop(fade) { if (fade > 0 && this.state === 'running') this.fadeTo(-60, fade, true); else this.finish(); }
+  stop(fade) { if (fade > 0 && this.state === 'running') { this.stopping = true; this.fadeTo(-60, fade, true); } else this.finish(); }
   teardownEl() {
     try { this.el.onended = null; this.el.onerror = null; this.el.pause(); } catch (e) {}
     try { if (this.src) this.src.disconnect(); } catch (e) {}
@@ -386,6 +387,7 @@ class VideoInstance extends Instance {
   pause() { super.pause(); window.api.outputCmd({ op: 'pause', id: this.id }); }
   resume() { super.resume(); window.api.outputCmd({ op: 'resume', id: this.id }); }
   fadeTo(db, seconds, stopAfter, opacity) {
+    if (stopAfter) this.fadingOut = true;
     const cmd = { op: 'fade', id: this.id, duration: seconds, stopAfter: !!stopAfter };
     if (db !== undefined && db !== null) cmd.volume = dbToGain(Math.min(0, db));
     if (opacity !== undefined && opacity !== null) cmd.opacity = opacity;
@@ -526,7 +528,7 @@ class GroupInstance extends Instance {
   position() { return this.timelineTime(); }
   pause() { super.pause(); this.timeline.pause(); this.childInst.forEach((i) => i.live && i.pause()); }
   resume() { super.resume(); this.timeline.resume(); this.childInst.forEach((i) => i.live && i.resume()); }
-  stop(fade) { this.fired = new Set(this.children.map((c) => c.id)); this.childInst.forEach((i) => i.live && i.stop(fade)); if (!(fade > 0)) this.finish(); }
+  stop(fade) { if (fade > 0) this.stopping = true; this.fired = new Set(this.children.map((c) => c.id)); this.childInst.forEach((i) => i.live && i.stop(fade)); if (!(fade > 0)) this.finish(); }
   finish() {
     if (this.state === 'done') return;
     if (this.childInst) this.childInst.forEach((i) => i.live && i.stop(0));
@@ -679,8 +681,19 @@ class Engine {
     const now = performance.now();
     const hard = now - this.lastPanic < (fade * 1000 + 300);
     this.lastPanic = now;
+    // what the UI shows while a panic fade runs (and briefly after a hard stop)
+    this.panicInfo = hard || !(fade > 0) ? { hard: true, start: now, end: now + 1500, fade: 0 } : { hard: false, start: now, end: now + fade * 1000, fade };
     this.stopAll(hard ? 0 : fade);
     this.log(hard ? 'PANIC – hard stop' : `PANIC – fading out over ${fade}s`, 'err');
+  }
+  // { hard, fade, remaining (s), progress 0–1 } while a panic is fading out, else null
+  panicStatus() {
+    const p = this.panicInfo;
+    if (!p) return null;
+    const now = performance.now();
+    if (now >= p.end) { this.panicInfo = null; return null; }
+    if (!p.hard && !this.instances.some((i) => i.live && !i.parent && i.stopping)) { this.panicInfo = null; return null; }
+    return { hard: p.hard, fade: p.fade, remaining: (p.end - now) / 1000, progress: p.hard ? 1 : Math.min(1, (now - p.start) / (p.end - p.start)) };
   }
   togglePause() {
     this.paused = !this.paused;

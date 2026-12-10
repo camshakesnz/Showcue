@@ -131,7 +131,7 @@ Use a linked cue when the same cue appears more than once, like walk-in music at
 | Key | Does |
 |---|---|
 | Space | GO |
-| Esc | Panic: fades everything out. Press twice to stop immediately. |
+| Esc | Panic: fades everything out. Press twice to stop immediately. While it fades, the PANIC button counts down and fills, a red banner shows across the top, and each fading cue in Active cues is marked **fading out**. |
 | P | Pause or resume everything |
 | ↑ / ↓ | Move the standby cue |
 | Cmd/Ctrl+E | Switch between Edit and Show mode. Show mode hides the editing tools and locks the list. |
