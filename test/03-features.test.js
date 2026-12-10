@@ -44,7 +44,8 @@ module.exports = async function (h) {
   h.check(JSON.stringify(R.running) === '["1","HZ"]', `GO runs the list on screen; GO on the Haze list runs its standby (${R.running})`);
   h.check(JSON.stringify(R.ph) === '[1,1]', 'each list keeps its own standby');
   h.check(R.standbyMs < 25, `moving standby on a 400-cue list takes ${R.standbyMs && R.standbyMs.toFixed(1)} ms`);
-  h.check(R.backups === 1 && R.dirtyAfterSave === false, `saving over a show keeps a backup (${R.backups})`);
+  // two saves straddling a clock second make two backups (one per second): either is right
+  h.check(R.backups >= 1 && R.backups <= 2 && R.dirtyAfterSave === false, `saving over a show keeps a backup (${R.backups})`);
   h.check(JSON.stringify(R.recovery) === '["Features 2"]' && R.recoveryAfterSave === 0, 'unsaved changes get a recovery copy; saving clears it');
   h.check(JSON.stringify(R.template) === '["Main:0","Haze:0"]', 'template keeps list names without cues');
   h.check(R.unplayable && R.unplayable.length === 2 && R.unplayable.some((x) => x.startsWith('clip_prores.mov')) && R.unplayable.some((x) => x.startsWith('tone.aiff')), `ProRes and AIFF detected as unplayable (${R.unplayable})`);
