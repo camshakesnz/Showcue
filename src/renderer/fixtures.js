@@ -73,12 +73,25 @@
     if (ch.def === undefined || ch.def === null || !Number.isFinite(ch.def)) {
       ch.def = 0;
       if (ch.attr === 'pan' || ch.attr === 'tilt') ch.def = 128;
-      if (ch.attr === 'shutter' || ch.attr === 'iris') {
-        const open = ch.caps.find((c) => c.kind === 'open');
-        ch.def = open ? Math.round((open.min + open.max) / 2) : ch.attr === 'iris' ? 0 : 255;
-      }
-    }
+      if (ch.attr === 'shutter') ch.def = shutterRest(ch.caps);
+      if (ch.attr === 'iris') { const open = ch.caps.find((c) => c.kind === 'open'); ch.def = open ? Math.round((open.min + open.max) / 2) : 0; }
+    } else if (ch.attr === 'shutter' && inStrobe(ch.caps, ch.def)) ch.def = shutterRest(ch.caps);
     return ch;
+  }
+  // Where a shutter / strobe channel rests when nothing drives it: open, never strobing.
+  // Many LED fixtures have a "no function" range at 0 on their strobe channel (= light on, no strobe);
+  // a channel with no ranges at all is taken as a classic shutter (255 = open).
+  const NO_STROBE = /no ?function|^none$|^off$|no strobe|^open|shutter open|^on$|^light on/i;
+  function inStrobe(caps, v) { return (caps || []).some((c) => c.kind === 'strobe' && v >= c.min && v <= c.max); }
+  function shutterRest(caps) {
+    caps = caps || [];
+    if (!caps.length) return 255;
+    const mid = (c) => Math.round((c.min + c.max) / 2);
+    const open = caps.find((c) => c.kind === 'open') || caps.find((c) => c.kind !== 'strobe' && c.kind !== 'closed' && NO_STROBE.test(String(c.label || '').trim()));
+    if (open) return mid(open);
+    // no named open range: the first value not inside a strobe or closed range, else 0
+    for (let v = 0; v <= 255; v++) if (!caps.some((c) => (c.kind === 'strobe' || c.kind === 'closed') && v >= c.min && v <= c.max)) return v;
+    return 0;
   }
   // Link fine channels to their coarse partner inside a mode.
   function linkFine(channels) {
@@ -399,7 +412,7 @@
       const fineIdx = mode.channels.findIndex((o) => o.fine && o.coarse === i);
       (out.params[ch.attr] = out.params[ch.attr] || []).push({ c: base + i, f: fineIdx >= 0 ? base + fineIdx : -1, ch: i });
       if (!out.caps[ch.attr]) { out.caps[ch.attr] = ch.caps || []; if (ch.inv) out.inv[ch.attr] = true; }
-      if (out.def[ch.attr] === undefined) out.def[ch.attr] = (ch.def || 0) / 255;
+      if (out.def[ch.attr] === undefined) out.def[ch.attr] = (ch.attr === 'shutter' && inStrobe(ch.caps, ch.def) ? shutterRest(ch.caps) : (ch.def || 0)) / 255;
     });
     if (!out.params.dimmer && (out.params.red || out.params.white || out.params.cyan || out.params.amber || out.params.uv)) {
       out.virtualDimmer = true; // intensity scales the colour channels
