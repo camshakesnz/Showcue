@@ -603,6 +603,8 @@ class Engine {
     this.host = host; // { getCues, resolvePath, destination, ensureOutput, log, changed }
     this.router = new AudioRouter();
     // an audio device came back: restart whatever was playing into it, so nobody has to pause and resume
+    // something audible is playing through this context (for the stall watchdog)
+    this.router.isBusy = (ctx) => this.instances.some((i) => i.live && i.state === 'running' && !i.paused && i.ctx === ctx && i.el && !i.el.paused);
     this.router.kick = (ctx) => {
       let n = 0;
       for (const i of this.instances) {

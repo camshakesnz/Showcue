@@ -9,6 +9,7 @@ const router = new AudioRouter();
 // tell the main window when this screen's video sound device stops or comes back
 router.onState = (st) => send({ type: 'audio', state: st });
 router.onChange = (change) => send({ type: 'audio', change });
+router.isBusy = (ctx) => [...layers.values()].some((l) => l.kind === 'video' && l.src && l.src.context === ctx && !l.el.paused && !l.el.ended);
 router.kick = (ctx) => {
   for (const l of layers.values()) {
     if (l.kind !== 'video' || !l.src || l.src.context !== ctx || l.el.paused || l.el.ended) continue;

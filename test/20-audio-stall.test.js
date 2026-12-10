@@ -26,7 +26,7 @@ module.exports = async function (h) {
  ctx.resume=()=> (broken && typeof sink==='string') ? Promise.resolve() : oResume();
  await oSuspend();
  const p0=inst('a1').position(); await sleep(1000); R.stalledMove=inst('a1').position()-p0;
- await sleep(2500);
+ await sleep(6500);
  R.rescued=!!d.rescued; R.state=ctx.state;
  const p1=inst('a1').position(); await sleep(1000); R.moveAfter=inst('a1').position()-p1;
  fireCue(findCue('a2').cue); await sleep(1200); R.a2pos=inst('a2')&&inst('a2').position();

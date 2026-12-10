@@ -134,9 +134,14 @@
             continue;
           }
           if (st === 'running' || st === 'closed') { d.stuckSince = 0; continue; }
-          if (!d.stuckSince) d.stuckSince = now;
           d.ctx.resume().catch(() => {});
-          if (now - d.stuckSince > 2000 && d.ctx.setSinkId) await this.rescue(d, now);
+          // macOS suspends a context for a moment now and then (another app or window opening the same
+          // device, a device change). That's only a stall if something is playing on it and it stays
+          // stopped for a while; an idle context is just resumed and left alone.
+          const busy = this.isBusy ? !!this.isBusy(d.ctx) : true;
+          if (!busy) { d.stuckSince = 0; continue; }
+          if (!d.stuckSince) d.stuckSince = now;
+          if (now - d.stuckSince > 6000 && d.ctx.setSinkId) await this.rescue(d, now);
         }
       } catch (e) {} finally { this._dogBusy = false; }
     }
@@ -201,10 +206,13 @@
     lostDevices() { return [...this.devices.values()].filter((d) => d.lost).map((d) => ({ key: d.key, label: d.label })); }
     static async channelCount(deviceId) {
       const key = !deviceId || deviceId === 'default' ? '' : deviceId;
+      AudioRouter._chCache = AudioRouter._chCache || new Map();
+      if (AudioRouter._chCache.has(key)) return AudioRouter._chCache.get(key);
       let ctx;
       try { ctx = new AudioContext({ sinkId: key }); } catch (e) { ctx = new AudioContext(); }
       const n = ctx.destination.maxChannelCount || 2;
       ctx.close();
+      AudioRouter._chCache.set(key, n);
       return n;
     }
   }

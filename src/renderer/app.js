@@ -305,6 +305,7 @@ $('#alertBanner').addEventListener('click', (e) => {
 });
 // an audio device's engine stopping or starting (logged, for working out what happened later)
 function audioStateChanged({ key, label, state: st }, where) {
+  if (st === 'suspended' || st === 'running') return; // routine on macOS; real stalls are reported by the watchdog
   const name = label || (key ? 'audio interface' : 'computer’s default output');
   log(`Audio ${name}${where ? ' (' + where + ')' : ''}: ${st === 'running' ? 'running' : st}`, st === 'running' ? '' : 'err');
 }
@@ -329,6 +330,7 @@ function audioDeviceChanged({ lost, back }, where) {
   for (const d of back) Alerts.clear('aud:' + d.key + (where || ''));
   for (const d of lost) {
     const outs = outsOn(d.key);
+    if (!d.label) { const r = showAudioOutputs().map((o) => audioRoute(o.id)).find((x) => (x.deviceId || 'default') === (d.key || 'default')); if (r && r.label) d.label = r.label; }
     const where = state.settings.audioFallback === 'default' ? 'playing through this computer’s own output until it’s back' : 'silent, but cues keep running in time – sound returns when it’s reconnected';
     Alerts.set('aud:' + d.key, 'bad', `<b>AUDIO INTERFACE DISCONNECTED</b> · ${esc(d.label || 'audio interface')}${outs.length ? ' (' + esc(outs.join(', ')) + ')' : ''} – ${where}`);
     log(`AUDIO INTERFACE DISCONNECTED: ${d.label || d.key}${outs.length ? ' – ' + outs.join(', ') : ''}`, 'err');
@@ -373,11 +375,39 @@ function audioMap() {
 }
 function audioRoute(id) { const m = audioMap(); return m[id] || m.main; }
 function outputName(id) { const o = showAudioOutputs().find((x) => x.id === id); return o ? o.name : 'Main'; }
+// A saved output can point at a device ID that no longer exists: macOS updates and reboots can give
+// the same interface a new ID. If a device with the saved name is connected, use it (and save that).
+async function relinkAudioByName() {
+  let devs = [];
+  try { devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && d.deviceId); } catch (e) { return; }
+  if (!devs.length || !devs.some((d) => d.label)) return; // no names to go on
+  const m = { ...(state.settings.audioMap || {}) };
+  let changed = [];
+  for (const [id, cfg] of Object.entries(m)) {
+    if (!cfg || !cfg.deviceId || cfg.deviceId === 'default' || devs.some((d) => d.deviceId === cfg.deviceId)) continue;
+    const same = cfg.label && devs.find((d) => d.label === cfg.label);
+    if (same) { m[id] = { ...cfg, deviceId: same.deviceId }; changed.push(cfg.label); }
+  }
+  if (!changed.length) return;
+  const patch = { audioMap: m };
+  if (m.main && state.settings.audioDeviceId !== m.main.deviceId && changed.includes(m.main.label)) patch.audioDeviceId = m.main.deviceId;
+  log(`Audio: ${[...new Set(changed)].join(', ')} has a new device ID on this computer – outputs relinked to it`);
+  await applySettings(patch);
+}
+// lost devices that an output still uses (a device you've moved every output off doesn't count)
+function lostInUse() {
+  const used = new Set(showAudioOutputs().map((o) => { const r = audioRoute(o.id); return !r.deviceId || r.deviceId === 'default' ? '' : r.deviceId; }));
+  return engine.router.lostDevices().filter((d) => used.has(d.key));
+}
 function applyAudioMap() {
   const m = audioMap();
   const map = {};
   for (const o of showAudioOutputs()) map[o.id] = m[o.id] || m.main;
   engine.setAudioMap(map);
+  // clear "disconnected" banners for devices no output uses any more
+  const keep = new Set(lostInUse().map((d) => 'aud:' + d.key));
+  for (const k of [...Alerts.items.keys()]) if (k.startsWith('aud:') && !k.startsWith('aud:default') && ![...keep].some((x) => k.startsWith(x))) Alerts.clear(k);
+  if (typeof renderPills === 'function' && state.show) try { renderPills(); } catch (e) {}
   engine.router.fallback = state.settings.audioFallback === 'default' ? 'default' : 'silent';
   engine.router.onChange = audioDeviceChanged;
   engine.router.onState = audioStateChanged;
@@ -644,7 +674,7 @@ function renderPills() {
   $('#pillBackup').classList.toggle('hidden', !s.backupMode);
   const am = audioMap();
   $('#pillAudio').textContent = 'Audio: ' + (am.main.label || 'System default') + (showAudioOutputs().length > 1 ? ` +${showAudioOutputs().length - 1}` : '');
-  const lostN = engine.router.lostDevices().length;
+  const lostN = lostInUse().length;
   $('#pillAudio').classList.toggle('bad', lostN > 0);
   if (lostN) $('#pillAudio').textContent = `Audio: ${lostN} interface${lostN === 1 ? '' : 's'} DISCONNECTED`;
   const pv = $('#pillVideo');
@@ -1747,6 +1777,10 @@ async function openSettings() {
         const row = el(`<div class="aout-row"><input class="an" ${o.id === 'main' ? '' : ''}><select class="ad">${devices.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(devLabel(d, i))}</option>`).join('') || '<option value="default">System default</option>'}</select><select class="ac"></select><button class="at">Test</button><button class="ax">✕</button></div>`);
         const [nm, dev, ch, test, del] = row.children;
         nm.value = o.name; dev.value = cfg.deviceId || 'default';
+        if (cfg.deviceId && dev.value !== cfg.deviceId) { // saved device isn't connected: say so, don't pretend it's the first one
+          const opt = document.createElement('option'); opt.value = cfg.deviceId; opt.textContent = `⚠ ${cfg.label || 'Audio interface'} (not connected)`;
+          dev.prepend(opt); dev.value = cfg.deviceId;
+        }
         const fillCh = async () => {
           const n = await AudioRouter.channelCount(dev.value);
           const opts = [];
@@ -2092,6 +2126,7 @@ window.api.onOscIn(({ address, args, from }) => {
   videoOutputs();
   state.show = ensureLists(defaultShow());
   applyAudioMap();
+  relinkAudioByName();
   LightingEngine.ensureLighting(state.show);
   resetHistory();
   Layout.init();
