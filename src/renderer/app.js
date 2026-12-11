@@ -1903,11 +1903,22 @@ function oscHelp() {
 
 // ---------------- relink ----------------
 const tokens = (s) => String(s || '').toLowerCase().replace(/\.[a-z0-9]{2,4}$/, '').split(/[^a-z0-9]+/).filter((t) => t && (t.length > 1 || /\d/.test(t)));
+// Every list, not only the one on screen (the top-bar count covers them all).
+function missingForRelink() {
+  const missing = [], playlists = [];
+  for (const L of state.show.lists) walk(L.cues, (c, parent) => {
+    if (!state.missing.has(c.id)) return;
+    if (c.playlist) playlists.push(`${L.name || 'List'} › ${c.number || ''} ${c.name || ''}`.trim()); else missing.push({ c, parent });
+  });
+  return { missing, playlists };
+}
 async function relinkMedia() {
   if (state.mode === 'show') return;
-  const missing = [];
-  walk(state.show.cues, (c, parent) => { if (state.missing.has(c.id) && !c.playlist) missing.push({ c, parent }); });
-  if (!missing.length) { alert('No missing media files.'); return; }
+  const { missing, playlists } = missingForRelink();
+  if (!missing.length) {
+    alert(playlists.length ? `No missing media files, but these playlist folders are missing or have no audio in them:\n\n${playlists.join('\n')}\n\nChoose the folder again in each cue's inspector.` : 'No missing media files.');
+    return;
+  }
   const folder = await window.api.chooseFolder();
   if (!folder) return;
   const files = await window.api.scanMedia(folder);
