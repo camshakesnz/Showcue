@@ -80,6 +80,12 @@ class DmxOutput {
     this.stats = { packets: 0, errors: 0, lastError: '' };
     this.sock = null;
     this.timer = null;
+    // macOS Local Network privacy: sends fail with EHOSTUNREACH/EPERM/EACCES until the app is allowed.
+    // We flag it, keep retrying on a fresh socket, and clear the flag as soon as a send gets through.
+    this.netBlocked = false;
+    this.blockedSince = 0;
+    this.lastReopen = 0;
+    this.platform = process.platform;
   }
   openSocket() {
     if (this.sock) { try { this.sock.close(); } catch (e) {} this.sock = null; }
@@ -133,8 +139,35 @@ class DmxOutput {
       } catch (e) { this.sent(e); }
     }
   }
-  sent(e) { if (e) { this.stats.errors++; this.stats.lastError = e.code || String(e.message || e); } else this.stats.packets++; }
-  status() { return { enabled: this.enabled, blocked: this.blocked, outputs: this.outputs.length, iface: this.iface, ...this.stats }; }
+  sent(e) {
+    if (e) {
+      this.stats.errors++;
+      this.stats.lastError = e.code || String(e.message || e);
+      if (DmxOutput.isPrivacyError(e, this.platform)) {
+        if (!this.netBlocked) { this.netBlocked = true; this.blockedSince = Date.now(); }
+        // a socket opened before permission was granted can stay refused: reopen it every few seconds
+        if (Date.now() - this.lastReopen > 3000) { this.lastReopen = Date.now(); this.openSocket(); }
+      }
+    } else {
+      this.stats.packets++;
+      if (this.netBlocked) { this.netBlocked = false; this.blockedSince = 0; this.stats.lastError = ''; this.stats.errors = 0; }
+    }
+  }
+  // On macOS, a send to the LAN that the OS refuses (no Local Network permission) fails with one of these.
+  static isPrivacyError(e, platform = process.platform) {
+    return platform === 'darwin' && /^(EHOSTUNREACH|EPERM|EACCES|ENETUNREACH)$/.test(String((e && e.code) || ''));
+  }
+  // Send one Art-Net ArtPoll to the broadcast address so macOS asks for Local Network permission at
+  // startup (while someone is at the computer) instead of the first time a cue sends DMX.
+  primePermission() {
+    if (!this.sock) this.openSocket();
+    const poll = Buffer.alloc(14);
+    poll.write('Art-Net\0', 0, 'ascii');
+    poll.writeUInt16LE(0x2000, 8);   // OpPoll
+    poll.writeUInt16BE(14, 10);
+    try { this.sock.send(poll, ARTNET_PORT, this.broadcastAddr(), (e) => { if (e && DmxOutput.isPrivacyError(e, this.platform) && !this.netBlocked) { this.netBlocked = true; this.blockedSince = Date.now(); } }); } catch (e) {}
+  }
+  status() { return { enabled: this.enabled, blocked: this.blocked, outputs: this.outputs.length, iface: this.iface, ...this.stats, netBlocked: this.netBlocked }; }
 }
 
 module.exports = { DmxOutput, interfaces, artDmxPacket, sacnPacket };

@@ -300,6 +300,7 @@ lighting.onChange((what) => {
   Alerts.set('park', 'warn', `<b>PARKED</b> · ${n} fixture${n === 1 ? '' : 's'} held at ${lv} – cues don’t change ${n === 1 ? 'it' : 'them'} on the rig <button data-park="open">Parked…</button><button data-park="release" class="danger">Release all</button>`);
 });
 $('#alertBanner').addEventListener('click', (e) => {
+  if (e.target.closest('[data-netpriv]')) { window.api.dmxPrivacy(); return; }
   const b = e.target.closest('[data-park]'); if (!b) return;
   if (b.dataset.park === 'release') { lighting.parkRelease(); log('Released all parked fixtures'); } else LightUI.parkDialog();
 });
@@ -688,7 +689,7 @@ function renderPills() {
   const pd = $('#pillDmx');
   const ds = state.dmx;
   if (ds) {
-    pd.textContent = !ds.enabled ? 'DMX: off' : ds.blocked ? 'DMX: backup (not sending)' : `DMX: ${ds.outputs} out${ds.errors ? ' · errors' : ''}`;
+    pd.textContent = !ds.enabled ? 'DMX: off' : ds.blocked ? 'DMX: backup (not sending)' : ds.netBlocked ? 'DMX: blocked by macOS' : `DMX: ${ds.outputs} out${ds.errors ? ' · errors' : ''}`;
     pd.classList.toggle('ok', ds.enabled && !ds.blocked && !ds.errors);
     pd.classList.toggle('bad', !!(ds.enabled && ds.errors && ds.lastError));
   }
@@ -815,7 +816,14 @@ function renderPanic() {
     : `<b>PANIC</b> – fading everything out… ${p.remaining.toFixed(1)} s<span class="sp"></span><span class="hint">Press PANIC (Esc) again to stop now</span><div class="pb"><div style="width:${(p.progress * 100).toFixed(1)}%"></div></div>`;
 }
 setInterval(renderActive, 100);
-setInterval(async () => { state.dmx = await window.api.dmxStatus(); renderPills(); }, 2000);
+// macOS Local Network privacy blocking Art-Net/sACN: say so loudly, with a button to the right setting
+function dmxPrivacyAlert(ds) {
+  if (ds && ds.enabled && !ds.blocked && ds.netBlocked) {
+    if (!Alerts.items.has('netpriv')) log(`Lighting: macOS is blocking DMX output (${ds.lastError}) – allow ShowCue under Privacy & Security › Local Network`, 'err');
+    Alerts.set('netpriv', 'bad', `<b>LIGHTING BLOCKED BY macOS</b> · ShowCue isn’t allowed on the local network, so no Art-Net/sACN is reaching the rig. Turn ShowCue on in System Settings › Privacy & Security › Local Network (output starts by itself). <button data-netpriv="1">Open Local Network settings</button>`);
+  } else if (Alerts.items.has('netpriv')) { Alerts.clear('netpriv'); log('Lighting: DMX output is reaching the network again'); }
+}
+setInterval(async () => { state.dmx = await window.api.dmxStatus(); dmxPrivacyAlert(state.dmx); renderPills(); }, 2000);
 $('#pillDmx').onclick = () => openSettings();
 $('#pillUnplayable').onclick = () => MediaCheck.open();
 $('#pillCheck').onclick = () => Preshow.open();
