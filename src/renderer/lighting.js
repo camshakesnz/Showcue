@@ -230,7 +230,7 @@
     fireCue(light, opts = {}) {
       if (!light) return 0;
       const base = Number(light.fade) || 0;
-      const ft = (feat) => { if (opts.snap) return 0; const v = light.fades && light.fades[feat]; return v === '' || v === undefined || v === null || !Number.isFinite(Number(v)) ? base : Number(v); };
+      const ft = (feat) => { if (opts.snap) return 0; if (Number.isFinite(opts.fade)) return Math.max(0, opts.fade); const v = light.fades && light.fades[feat]; return v === '' || v === undefined || v === null || !Number.isFinite(Number(v)) ? base : Number(v); };
       const per = this.expandLight(light);
       let maxT = 0;
       const touched = new Map();
