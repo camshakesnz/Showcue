@@ -43,6 +43,8 @@ textarea { resize: vertical; min-height: 54px; }
 .now-name { font-size: 14px; font-weight: 600; line-height: 1.2; overflow: hidden; margin-top: 2px; overflow-wrap: anywhere; }
 .now-time { font: 700 34px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--go); margin-top: 2px; }
 .now-time.ending { color: var(--warn); }
+.now-last { font-size: 11px; color: var(--dim); white-space: pre; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; margin-top: 2px; }
+.now-last.panic { color: var(--warn); }
 .transport { display: flex; flex-direction: column; gap: 6px; width: 130px; }
 .transport button { flex: 1; }
 
@@ -595,3 +597,7 @@ button.park.on { background: #92400e; border-color: #f59e0b; color: #fff; font-w
 .lpal.k-position { border-color: #0e7490; }
 .lpal.k-intensity { border-color: #a16207; }
 .lpal.k-beam { border-color: #6d28d9; }
+
+/* disabled fixtures (Patch › Off) */
+tr.fix-off td { opacity: .55; }
+.offtag { background: #7f1d1d; color: #fff; font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 3px; }

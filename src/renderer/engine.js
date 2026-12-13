@@ -551,6 +551,9 @@ class LightInstance extends Instance {
     if (!lt) { this.finish(); return; }
     this.kind = 'light';
     this.duration = lt.fireCue(this.cue.light, { snap: !!this.snap });
+    // the look that's live, for the RUNNING box ("Lights: …")
+    const top = this.parent ? this.parent.cue : null;
+    lt.liveLook = { label: `${top ? (top.number || top.name || '') + ' › ' : ''}${this.cue.number ? this.cue.number + ' ' : ''}${this.cue.name || 'Light cue'}`.trim(), at: Date.now() };
     if (!(this.duration > 0)) this.finish();
   }
   tick() { if (this.state === 'running' && this.clock.now() >= this.duration) this.finish(); }
@@ -642,12 +645,14 @@ class Engine {
     this.instances.push(inst);
     return inst;
   }
-  fire(cue) {
+  // opts.now: start straight away, ignoring the cue's pre-wait ("Fire now")
+  fire(cue, opts = {}) {
     if (!cue || cue.disabled) return null;
     this.router.resumeAll();
     let inst = null;
     try {
       inst = this.spawn(cue, null);
+      if (opts.now) inst.preWait = 0;
       if (inst.preWait <= 0) inst.begin();
     } catch (e) {
       // one broken cue must never stop the show
