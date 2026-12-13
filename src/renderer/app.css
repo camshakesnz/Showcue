@@ -595,3 +595,15 @@ button.park.on { background: #92400e; border-color: #f59e0b; color: #fff; font-w
 .lpal.k-position { border-color: #0e7490; }
 .lpal.k-intensity { border-color: #a16207; }
 .lpal.k-beam { border-color: #6d28d9; }
+
+/* light cue inspector */
+.modal-box:has(.cueinsp) { width: 1040px; }
+.ci-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ci-table th { text-align: left; font-weight: 600; color: var(--dim); font-size: 11px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.ci-table td { padding: 4px 6px; border-bottom: 1px solid #22262d; vertical-align: middle; }
+.ci-fix tbody tr { cursor: pointer; }
+.ci-fix tbody tr:hover { background: #1c2027; }
+.ci-table .dim, .cueinsp .dim { color: var(--dim); }
+.ci-sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid #0006; vertical-align: -2px; margin-right: 5px; }
+.ci-pal { padding: 1px 7px; font-size: 11px; }
+.ci-actions .sp { flex: 1; }
