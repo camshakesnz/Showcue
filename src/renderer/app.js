@@ -162,6 +162,7 @@ async function loadShow(data, path, opts = {}) {
   state.rev++; state.savedRev = state.rev; state.lastSaveAt = Date.now();
   if (wasDirty && prevPath !== path && !opts.keepRecovery) window.api.recoveryClear(prevPath);
   lighting.progClear(); lighting.stage.clear(); lighting.stageFx.clear();
+  state.lightNext = {};
   lighting.rebuild();
   applyAudioMap();
   state.selectedId = show.cues[0] ? show.cues[0].id : null;
@@ -292,6 +293,13 @@ const Alerts = {
   }
 };
 // Park banner: impossible to miss while anything is parked, with a one-click release
+// Programmer banner in show mode: values held in the programmer sit on top of every cue
+function programmerAlert() {
+  const n = lighting.prog.size + new Set([...lighting.progFx.keys()].map((k) => k.split('|')[0])).size;
+  if (state.mode === 'show' && n) Alerts.set('prog', 'warn', `<b>PROGRAMMER ACTIVE</b> · ${lighting.prog.size || n} fixture${(lighting.prog.size || n) === 1 ? '' : 's'} held over the cues – what you set there wins until you clear it <button data-prog="clear" class="danger">Clear programmer</button>`);
+  else Alerts.clear('prog');
+}
+lighting.onChange((what) => { if (what === 'programmer') programmerAlert(); });
 lighting.onChange((what) => {
   if (what !== 'park') return;
   const n = lighting.park.size;
@@ -301,6 +309,7 @@ lighting.onChange((what) => {
 });
 $('#alertBanner').addEventListener('click', (e) => {
   if (e.target.closest('[data-netpriv]')) { window.api.dmxPrivacy(); return; }
+  if (e.target.closest('[data-prog]')) { lighting.progClear(); log('Cleared the programmer'); return; }
   const b = e.target.closest('[data-park]'); if (!b) return;
   if (b.dataset.park === 'release') { lighting.parkRelease(); log('Released all parked fixtures'); } else LightUI.parkDialog();
 });
@@ -939,6 +948,38 @@ function setPausedAll(v, opts = {}) {
 }
 function togglePauseAll() { if (!controlBlocked('Pause')) setPausedAll(!engine.paused); }
 
+// ---------------- lighting tracking across skipped cues ----------------
+// Light cues track: each one only changes what it sets, so the look on stage is everything played so
+// far. If the operator moves standby past cues and presses GO (or jumps back), the stage would be
+// missing what the skipped cues set. Before firing, catch the stage up to the tracked state:
+// skipping forward replays the light in the skipped cues; jumping back (or the first GO of the
+// session part-way down the list) rebuilds from the top of the list. Like a console's "goto".
+const TRACK_CATCHUP_FADE = 1; // seconds, for cues whose target isn't a light cue
+function lightOf(c, out = []) {
+  if (!c || c.disabled) return out;
+  if (c.type === 'light' && c.light) out.push(c.light);
+  else if (c.type === 'group') {
+    const kids = (c.children || []).filter((ch) => !ch.disabled);
+    const t = (ch) => (ch.atAudioEnd ? Infinity : Number(ch.preWait) || 0);
+    kids.map((ch, i) => ({ ch, i })).sort((a, b) => t(a.ch) - t(b.ch) || a.i - b.i).forEach(({ ch }) => lightOf(ch, out));
+  }
+  return out;
+}
+function trackCatchUp(L, idx, target) {
+  state.lightNext = state.lightNext || {};
+  const exp = state.lightNext[L.id];
+  if (exp === idx) return 0;
+  const from = exp !== undefined && idx > exp ? exp : 0;
+  const lights = [];
+  for (let j = from; j < idx; j++) { const c = L.cues[j]; if (c && !c.manualOnly) lightOf(c, lights); }
+  if (!lights.length) return 0;
+  const tl = target && target.type === 'light' && target.light ? Number(target.light.fade) : NaN;
+  const fade = Number.isFinite(tl) ? tl : TRACK_CATCHUP_FADE;
+  for (const light of lights) lighting.fireCue(light, { fade });
+  log(`Lighting: caught up ${lights.length} light cue${lights.length === 1 ? '' : 's'} ${from === 0 && (exp === undefined || idx < exp) ? 'from the top of the list' : 'that standby skipped'} (tracking)`);
+  return lights.length;
+}
+
 function go(opts = {}) {
   if (!opts.fromLink && controlBlocked('GO')) return;
   const now = performance.now();
@@ -952,11 +993,14 @@ function go(opts = {}) {
   while (i < cues.length && (cues[i].disabled || cues[i].manualOnly)) i++;
   if (i >= cues.length) { log(`GO: end of ${state.show.lists.length > 1 ? L.name + ' list' : 'cue list'}`); return; }
   const cue = cues[i];
+  try { trackCatchUp(L, i, cue); } catch (e) { log(`Lighting catch-up failed: ${e.message}`, 'err'); }
   try { fireCue(cue); } catch (e) { log(`GO ${cue.number || ''} failed: ${e.message}`, 'err'); }
+  if (lighting.prog.size && lightOf(cue).length) log(`GO ${cue.number || ''}: the programmer is holding ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'} over the cue`, 'err');
   log(`GO ${cue.number || ''} ${cue.name}${isActive ? '' : ' (' + L.name + ')'}`, 'in');
   // move the playhead past any cues this one will trigger automatically
   let next = i + 1;
   while (next < cues.length && (cues[next - 1].continueMode !== 'none' || cues[next].disabled || cues[next].manualOnly)) next++;
+  state.lightNext = state.lightNext || {}; state.lightNext[L.id] = next;
   if (isActive) setPlayhead(next);
   else { state.playheads[L.id] = next; if (window.LinkCtl) LinkCtl.emit({ type: 'playhead', listId: L.id, idx: next }); renderListTabs(); }
   const b = $('#btnGo'); b.classList.add('flash'); setTimeout(() => b.classList.remove('flash'), 150);
@@ -1983,11 +2027,13 @@ function showRelinkResults(results, files, folder) {
 function setMode(m) {
   // parked fixtures are for rehearsals: offer to let them go before the show
   if (m === 'show' && state.mode !== 'show' && lighting.park.size && confirm(`${lighting.park.size} fixture${lighting.park.size === 1 ? ' is' : 's are'} parked, so cues can’t change ${lighting.park.size === 1 ? 'it' : 'them'} on the rig.\n\nRelease ${lighting.park.size === 1 ? 'it' : 'them'} now? (Cancel keeps ${lighting.park.size === 1 ? 'it' : 'them'} parked.)`)) { lighting.parkRelease(); log('Released all parked fixtures'); }
+  if (m === 'show' && state.mode !== 'show' && lighting.prog.size && confirm(`The programmer is holding ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'}, which override${lighting.prog.size === 1 ? 's' : ''} your cues.\n\nClear the programmer now? (Cancel keeps it.)`)) { lighting.progClear(); log('Cleared the programmer'); }
   state.mode = m;
   document.body.classList.toggle('mode-show', m === 'show');
   document.body.classList.toggle('mode-edit', m === 'edit');
   $('#btnMode').textContent = m === 'show' ? 'SHOW MODE' : 'Edit mode';
   window.api.setAppState({ mode: m });
+  programmerAlert();
   renderList();
   if (m === 'edit') Timeline.setOwnerFromSelection();
   Timeline.requestDraw();
