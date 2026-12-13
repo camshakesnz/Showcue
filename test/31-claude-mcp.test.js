@@ -21,7 +21,7 @@ module.exports = async function (h) {
  L.palettes.push({id:'p1',number:1,name:'Red',kind:'colour',hex:'#ff0000'});
  lighting.rebuild();
  const answers=[true,false,true,true]; let quit=false;
- window.api.onOscIn((m)=>{ if(m.address==='/test/edits') Claude.setAllowEdits(!!Number(m.args[0])); if(m.address==='/test/undo') undo(); if(m.address==='/test/quit') quit=true; if(m.address==='/test/edit') setMode('edit',{quiet:true}); });
+ window.api.onOscIn((m)=>{ if(m.address==='/test/edits') Claude.setAllowEdits(!!Number(m.args[0])); if(m.address==='/test/undo') undo(); if(m.address==='/test/quit') quit=true; if(m.address==='/test/fire') fireCue(findCue(state.show.cues.find(c=>c.number==='1.5').id).cue); if(m.address==='/test/stop') stopAll(); if(m.address==='/test/edit') setMode('edit',{quiet:true}); });
  console.log('T READY');
  while(!quit){ await sleep(100); const box=document.querySelector('#claudeAsk'); if(box){ await sleep(250); console.log('T JSON '+JSON.stringify({ask:box.innerText})); Claude.answer(answers.shift()); } }
  console.log('T JSON '+JSON.stringify({pill:document.getElementById('pillClaude').textContent, log:logText().split('\\n').filter(l=>/Claude/.test(l))}));
@@ -98,6 +98,10 @@ module.exports = async function (h) {
   const bandUndone = await call('list_cues', { list: 'Band' });
   h.check(JSON.stringify(undone.json.cues) === JSON.stringify(lc1.json.cues) && bandUndone.json.cues.length === 0, 'one Undo reverts the whole batch');
 
+  osc('/test/fire'); await h.sleep(500);
+  const busy = await call('update_cue', { cue: '1.5', changes: { name: 'While playing' } });
+  h.check(busy.error && /running/.test(busy.text), 'a cue that is running can’t be changed');
+  osc('/test/stop'); await h.sleep(600);
   osc('/mode/show'); await h.sleep(400);
   const inShow = await call('delete_cue', { cue: '1.5' });
   h.check(inShow.error && /show mode/.test(inShow.text), 'in show mode Claude can’t change anything');

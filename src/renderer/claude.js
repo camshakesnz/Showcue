@@ -33,10 +33,12 @@
     const byId = hits.find((c) => c.id === k);
     if (!byId && hits.length > 1) fail(`More than one cue is numbered ${k}${L ? '' : ' (in ' + [...new Set(hits.map((c) => listOfCue(c).name))].join(', ') + ')'} – give its id${L ? '' : ' or the list'}`);
     const r = findCue((byId || hits[0]).id);
+    if (opts.notLive && isLive(r.cue)) fail(`${title(r.cue)} is running – try again when it has finished`);
     if (opts.type && r.cue.type !== opts.type) fail(`${title(r.cue)} is a ${r.cue.type} cue, not a ${opts.type} cue`);
     return r;
   }
 
+  function isLive(c) { return engine.instances.some((i) => { if (!i.live) return false; for (let x = i; x; x = x.parent) if (x.cue.id === c.id) return true; return false; }); }
   // the fields a cue of this type can have, with the kind of value each takes
   const LOCKED = new Set(['id', 'type', 'children']);
   function fieldsFor(type, cue) {
@@ -272,7 +274,7 @@
       return `Add ${type} ${title(cue)} ${where}${bits.length ? ' – ' + bits.join(', ') : ''}`;
     },
     update_cue(a, ctx) {
-      const r = cueRef(a.cue, a.list);
+      const r = cueRef(a.cue, a.list, { notLive: true });
       const c = r.cue;
       if (!a.changes || typeof a.changes !== 'object' || !Object.keys(a.changes).length) fail('changes is empty');
       const f = cleanFields(c.type, c, a.changes);
@@ -289,7 +291,7 @@
       return `Change ${name}: ${said.join(', ')}`;
     },
     move_cue(a) {
-      const r = cueRef(a.cue, a.list);
+      const r = cueRef(a.cue, a.list, { notLive: true });
       const c = r.cue;
       const name = title(c);
       const inside = (g) => { let hit = false; walk([c], (x) => { if (x === g) hit = true; }); return hit; };
@@ -315,7 +317,7 @@
       return `Move ${name} ${where}`;
     },
     delete_cue(a) {
-      const r = cueRef(a.cue, a.list);
+      const r = cueRef(a.cue, a.list, { notLive: true });
       let n = -1; walk([r.cue], () => n++);
       r.list.splice(r.index, 1);
       return `Delete ${title(r.cue)}${n > 0 ? ` and the ${n} cue${n === 1 ? '' : 's'} inside it` : ''}`;
@@ -328,7 +330,7 @@
       return `Turn ${title(r.cue)} ${on ? 'on' : 'off (GO skips it)'}`;
     },
     set_light_look(a, ctx) {
-      const r = cueRef(a.cue, a.list, { type: 'light' });
+      const r = cueRef(a.cue, a.list, { type: 'light', notLive: true });
       const look = lookLines(a.look);
       const lt = r.cue.light = r.cue.light || LightingEngine.emptyLight();
       const replace = a.replace !== false;
