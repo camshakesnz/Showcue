@@ -193,7 +193,10 @@ function localIPs() {
   return out;
 }
 
+let dmxPrimed = false;
 function applyDmxSettings() {
+  // ask macOS for Local Network permission at launch rather than mid-show
+  if (!dmxPrimed && process.platform === 'darwin' && !process.env.SHOWCUE_TEST) { dmxPrimed = true; setTimeout(() => dmx.primePermission(), 1500); }
   dmx.configure({ enabled: settings.dmxEnabled, blocked: settings.backupMode, iface: settings.dmxIface || '', sourceName: `ShowCue (${os.hostname()})` });
 }
 
@@ -605,6 +608,8 @@ function registerIpc() {
   ipcMain.handle('dmx:outputs', (e, { outputs, sourceName }) => { dmx.configure({ outputs, sourceName }); return dmx.status(); });
   ipcMain.handle('dmx:status', () => dmx.status());
   ipcMain.handle('dmx:interfaces', () => netInterfaces());
+  // macOS: open System Settings › Privacy & Security › Local Network
+  ipcMain.on('dmx:privacy', () => { if (process.platform === 'darwin') shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork'); });
 
   // ----- lighting: fixture library -----
   const libRoot = path.join(__dirname, 'fixtures');

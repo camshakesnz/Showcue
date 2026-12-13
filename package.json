@@ -1,7 +1,7 @@
 {
   "name": "showcue",
   "productName": "ShowCue",
-  "version": "2.4.2",
+  "version": "2.5.0",
   "description": "Cue player and lighting controller: audio, video, slides, OSC and Art-Net/sACN lighting cues.",
   "main": "src/main.js",
   "author": "Shakes Co.",
@@ -28,6 +28,7 @@
       "package.json",
       "!native/**"
     ],
+    "afterPack": "scripts/unique-uuid.js",
     "afterSign": "scripts/adhoc-sign.js",
     "fileAssociations": [
       {
@@ -43,7 +44,10 @@
       ],
       "hardenedRuntime": true,
       "entitlements": "build/entitlements.mac.plist",
-      "entitlementsInherit": "build/entitlements.mac.plist"
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "ShowCue sends Art-Net and sACN lighting data, OSC and Companion control to devices on your local network."
+      }
     },
     "win": {
       "target": [

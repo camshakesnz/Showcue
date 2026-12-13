@@ -85,6 +85,7 @@ const Preshow = {
       else if (!s.dmxEnabled) add('bad', 'Lighting: DMX output is off', `${(L.fixtures || []).length} fixtures patched, ${lightCues} light cues.`, { label: 'Turn on', fn: () => applySettings({ dmxEnabled: true }) });
       else if (s.dmxIface && !ifs.some((i) => i.address === s.dmxIface)) add('bad', `Lighting: network interface ${s.dmxIface} isn’t connected`, 'Plug in the lighting network or choose another interface.', { label: 'Settings', fn: openSettings });
       else if (!ifs.length) add('bad', 'Lighting: no network connection', 'Art-Net/sACN needs a wired or Wi-Fi network.');
+      else if (ds.netBlocked) add('bad', 'Lighting: macOS is blocking DMX output', 'ShowCue needs Local Network permission. Turn ShowCue on in System Settings › Privacy & Security › Local Network.', { label: 'Open settings', fn: () => window.api.dmxPrivacy() })
       else if (ds.errors && ds.lastError) add('warn', `Lighting: send errors (${ds.lastError})`, `${ds.errors} errors, ${ds.packets} packets sent.`);
       else add('ok', `Lighting: DMX on, ${(L.outputs || []).filter((o) => o.enabled !== false).length} universe output(s)`, `${(L.fixtures || []).length} fixtures`);
     }

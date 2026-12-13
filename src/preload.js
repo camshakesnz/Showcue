@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('api', {
   dmxOutputs: (outputs, sourceName) => ipcRenderer.invoke('dmx:outputs', { outputs, sourceName }),
   dmxStatus: () => ipcRenderer.invoke('dmx:status'),
   dmxInterfaces: () => ipcRenderer.invoke('dmx:interfaces'),
+  dmxPrivacy: () => ipcRenderer.send('dmx:privacy'),
   fixtureIndex: () => ipcRenderer.invoke('fixtures:index'),
   fixtureRead: (rel) => ipcRenderer.invoke('fixtures:read', rel),
   fixtureImport: () => ipcRenderer.invoke('fixtures:import'),
