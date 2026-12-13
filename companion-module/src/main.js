@@ -11,7 +11,7 @@ export { UpgradeScripts }
 export default class ShowCueInstance extends InstanceBase {
 	constructor(internal) {
 		super(internal)
-		this.show = { title: '', lists: [], cues: [], buttons: [] }
+		this.show = { title: '', lists: [], cues: [], buttons: [], groups: [], palettes: [], fx: [] }
 		this.state = {}
 		this.clients = []
 		this.catalogKey = ''
@@ -132,8 +132,8 @@ export default class ShowCueInstance extends InstanceBase {
 
 	// ---------- data from ShowCue ----------
 	onShow(show) {
-		this.show = { title: show.title || '', lists: show.lists || [], cues: show.cues || [], buttons: show.buttons || [] }
-		const key = JSON.stringify([this.show.lists, this.show.cues.map((c) => [c.id, c.number, c.name, c.list, c.top, c.manual, c.color]), this.show.buttons])
+		this.show = { title: show.title || '', lists: show.lists || [], cues: show.cues || [], buttons: show.buttons || [], groups: show.groups || [], palettes: show.palettes || [], fx: show.fx || [] }
+		const key = JSON.stringify([this.show.lists, this.show.cues.map((c) => [c.id, c.number, c.name, c.list, c.top, c.manual, c.color]), this.show.buttons, this.show.groups, this.show.palettes, this.show.fx])
 		if (key === this.catalogKey) return
 		this.catalogKey = key
 		// rebuild dropdowns, presets and variable list (debounced: a show load sends one update)

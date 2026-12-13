@@ -680,6 +680,26 @@
       };
     });
   }
+  // Record without the dialog (Stream Deck / OSC): update the cue being edited, else a new cue after
+  // the selected one in the list on screen.
+  function quickRecord(opts = {}) {
+    if (!lighting.prog.size && !lighting.progFx.size) { log('Record: the programmer is empty', 'err'); return null; }
+    if (editCue() && !opts.forceNew) { updateEditCue('merge'); return editCue(); }
+    const nLights = allCues().filter((c) => c.type === 'light').length;
+    const cue = makeCue('light', { name: opts.name || 'Look ' + (nLights + 1), light: { ...emptyLight(), ...lighting.progToLight(false), fade: Number.isFinite(Number(opts.fade)) && opts.fade !== '' && opts.fade !== undefined ? Number(opts.fade) : 2 } });
+    const Lst = activeList(), sel = topOf(state.selectedId);
+    const i = sel && Lst.cues.includes(sel) ? Lst.cues.indexOf(sel) + 1 : Lst.cues.length;
+    Lst.cues.splice(i, 0, cue); markDirty(); select(cue.id);
+    log(`Recorded light cue “${cue.name}”`); toast(`Recorded “${cue.name}”`);
+    return cue;
+  }
+  // Update the cue being edited, or the selected light cue, with the programmer (merge)
+  function quickUpdate() {
+    if (!lighting.prog.size && !lighting.progFx.size) { log('Update: the programmer is empty', 'err'); return; }
+    if (editCue()) { updateEditCue('merge'); return; }
+    const c = selectedLightCue(); if (!c) { log('Update: no light cue is being edited or selected', 'err'); return; }
+    ui.editCue = c.id; updateEditCue('merge');
+  }
   // ---------- Looks library ----------
   function lookToCue(look) {
     const cue = makeCue('light', { name: look.name, light: JSON.parse(JSON.stringify(look.light)) });
@@ -1821,5 +1841,5 @@
     });
   }
 
-  window.LightUI = { init, cueInspector, previewCue, endPreview, get preview() { return ui.preview; }, parkDialog, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
+  window.LightUI = { init, cueInspector, previewCue, endPreview, get preview() { return ui.preview; }, quickRecord, quickUpdate, clearPress, selectionText, stepSel, parkDialog, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
 })();

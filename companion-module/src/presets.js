@@ -64,11 +64,67 @@ export function buildPresets(self) {
 		]),
 	]
 
+	// ---- lighting programming ----
+	const prog = [
+		add('light_record', 'Record', { text: 'REC', size: '18', bgcolor: 0x991b1b }, press('light_record', { to: 'auto', fade: 2 }), [
+			{ feedbackId: 'editing_cue', options: {}, style: { text: `UPDATE\n${v('editing_cue')}`, size: '14', color: WHITE, bgcolor: 0xb45309 } },
+		]),
+		add('light_update', 'Update cue', { text: 'UPDATE', size: '14', bgcolor: 0x78350f }, press('light_update')),
+		add('light_clear', 'Clear programmer', { text: 'CLEAR', size: '18', bgcolor: 0x3f3f46 }, press('light_clear', { how: 'console' }), [
+			{ feedbackId: 'programmer_active', options: {}, style: { text: `CLEAR\n${v('programmer_count')}`, color: BLACK, bgcolor: 0xffc800 } },
+		]),
+		add('light_park', 'Park selected', { text: 'PARK', size: '18', bgcolor: 0x3f3f46 }, press('light_park', { op: 'park', level: 100 })),
+		add('light_unpark', 'Unpark', { text: 'UNPARK', size: '14', bgcolor: 0x3f3f46 }, press('light_park', { op: 'unpark' }), [
+			{ feedbackId: 'parked', options: {}, style: { text: `UNPARK\n${v('parked_count')}`, color: BLACK, bgcolor: 0xff9900 } },
+		]),
+		add('light_blind', 'Blind', { text: 'BLIND', size: '14', bgcolor: 0x262626 }, press('light_blind', { mode: 'toggle' }), [
+			{ feedbackId: 'blind', options: {}, style: { text: 'BLIND\nON', color: WHITE, bgcolor: 0x1d4ed8 } },
+		]),
+		add('light_locate', 'Locate', { text: 'LOCATE', size: '14', bgcolor: 0x262626 }, press('light_locate')),
+		add('light_grab', 'Grab from stage', { text: 'GRAB', size: '14', bgcolor: 0x262626 }, press('light_grab')),
+		add('light_select_none', 'Select none', { text: 'SELECT\nNONE', size: '14', bgcolor: 0x262626 }, press('light_select', { which: 'none' })),
+		add('light_sel_prev', 'Previous fixture', { text: '◀ FIX', size: '14', bgcolor: 0x262626 }, press('light_select', { which: 'previous' })),
+		add('light_sel_next', 'Next fixture', { text: 'FIX ▶', size: '14', bgcolor: 0x262626 }, press('light_select', { which: 'next' })),
+		add('light_full', 'Selection to full', { text: 'FULL', size: '18', bgcolor: 0x525252 }, press('light_intensity', { level: 100 })),
+		add('light_out', 'Selection out', { text: 'OUT', size: '18', bgcolor: 0x171717 }, press('light_intensity', { level: 0 })),
+		add('light_selection', 'Selection display', { text: `${v('selection')}`, size: '7', bgcolor: BLACK }, []),
+	]
+	const groupKeys = (self.show.groups || []).map((g) =>
+		add(`light_group_${g.id}`, `Select ${g.name}`, { text: g.name, size: 'auto', bgcolor: 0x1f2937 }, press('light_select_group', { group: g.id, add: false }), [
+			{ feedbackId: 'group_selected', options: { group: g.id }, style: { color: BLACK, bgcolor: 0xffc800 } },
+		]),
+	)
+	const palKeys = (self.show.palettes || []).map((p) => {
+		const bg = p.kind === 'colour' ? 0x4a044e : p.kind === 'position' ? 0x083344 : p.kind === 'beam' ? 0x1e1b4b : 0x262626
+		return add(`light_pal_${p.id}`, `${p.kind}: ${p.name}`, { text: p.name, size: 'auto', bgcolor: bg }, press('light_palette', { palette: p.id }))
+	})
+	const cueSwitches = self.show.cues
+		.filter((c) => c.top && c.number)
+		.slice(0, 64)
+		.map((c) =>
+			add(`cue_enable_${c.id}`, `Enable/disable ${c.number} ${c.name}`, { text: `${c.number}\n${c.name}`, size: 'auto', bgcolor: 0x166534 }, press('cue_enable', { op: 'toggle', cue: c.number }), [
+				{ feedbackId: 'cue_disabled', options: { cue: c.number }, style: { text: `${c.number}\nOFF`, color: 0x999999, bgcolor: 0x3f3f46 } },
+			]),
+		)
+	status.push(
+		add('last_fired', 'Last cue fired', { text: `LAST\n${v('last_number')}\n${v('last_name')}`, size: '7', bgcolor: BLACK }, []),
+	)
+	transport.push(
+		add('mode_toggle', 'Show / edit mode toggle', { text: 'EDIT', size: '14', bgcolor: 0x27272a }, press('mode', { mode: 'toggle' }), [
+			{ feedbackId: 'show_mode', options: {}, style: { text: 'SHOW', color: WHITE, bgcolor: 0x15803d } },
+		]),
+		add('save', 'Save the show', { text: 'SAVE', size: '14', bgcolor: 0x1e3a8a }, press('save')),
+	)
+
 	const structure = [
 		{ id: 'transport', name: 'Transport', description: 'GO, standby, pause, stop and panic', definitions: transport },
 		{ id: 'status', name: 'Status', description: 'Countdown, standby notes, mode and connection displays', definitions: status },
 		{ id: 'clears', name: 'Clear & lighting', definitions: clears },
+		{ id: 'programming', name: 'Lighting programming', description: 'Record, update, clear, park, blind, locate and grab, with live status', definitions: prog },
 	]
+	if (groupKeys.length) structure.push({ id: 'light_groups', name: 'Lighting groups', description: 'Select a group (yellow while it’s the selection)', definitions: groupKeys })
+	if (palKeys.length) structure.push({ id: 'light_palettes', name: 'Lighting palettes', description: 'Apply a palette to the selected fixtures', definitions: palKeys })
+	if (cueSwitches.length) structure.push({ id: 'cue_enable', name: 'Enable / disable cues', description: 'Toggle a cue on or off in the list (grey while disabled)', definitions: cueSwitches })
 
 	// ---- the show's own button panel ----
 	if (self.show.buttons.length) {

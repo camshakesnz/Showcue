@@ -934,6 +934,7 @@ function controlBlocked(what) {
 // Every cue fired or stopped by the operator goes through these, so the backup can mirror it.
 function fireCue(cue, opts = {}) {
   const inst = engine.fire(cue);
+  if (inst) state.lastFired = { id: cue.id, number: String(cue.number || ''), name: String(cue.name || ''), at: Date.now() };
   if (inst && !opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'fire', cueId: cue.id });
   return inst;
 }
@@ -1951,6 +1952,14 @@ function oscHelp() {
     <tr><td><code>/action/clear-audio</code> · <code>/action/clear-video</code> · <code>/action/clear-all</code></td><td>Clear audio, video & slides, or both (optional fade in seconds as an argument)</td></tr>
     <tr><td><code>/action/blackout</code> (toggle) · <code>/action/blackout/on</code> · <code>/action/blackout/off</code></td><td>Lighting blackout</td></tr>
     <tr><td><code>/action/release-lights</code> · <code>/action/dmx/on</code> · <code>/action/dmx/off</code></td><td>Release lighting to defaults; DMX output on/off</td></tr>
+    <tr><td><code>/cue/B06/enable</code> · <code>/cue/B06/disable</code> · <code>/cue/B06/armed</code> [1/0, none = toggle]</td><td>Turn a cue on or off in the list</td></tr>
+    <tr><td><code>/mode/show</code> · <code>/mode/edit</code> · <code>/mode/toggle</code> · <code>/save</code></td><td>Show / edit mode; save the show</td></tr>
+    <tr><td><code>/light/record</code> [fade] · <code>/light/record/new</code> · <code>/light/update</code></td><td>Record the programmer (into the cue being edited, else a new cue); always a new cue; merge into the edited or selected light cue</td></tr>
+    <tr><td><code>/light/clear</code> · <code>/light/clear/all</code></td><td>Clear like a console (selection, then programmer); clear everything</td></tr>
+    <tr><td><code>/light/select/group/Front</code> · <code>/light/select/fixture</code> "1-4,7" · <code>/light/select/all</code> · <code>/light/select/none</code> · <code>/light/select/next</code></td><td>Select fixtures (add "add" as a second argument to add to the selection)</td></tr>
+    <tr><td><code>/light/intensity</code> 75 · <code>/light/palette/colour/Red</code> · <code>/light/fx/Circle</code> · <code>/light/fx/stop</code></td><td>Set the selection's level, apply a palette (by name or number), start or stop an FX</td></tr>
+    <tr><td><code>/light/park</code> [level %] · <code>/light/unpark</code> · <code>/light/park/release</code></td><td>Park the selection; unpark it (all if none selected); release every parked fixture</td></tr>
+    <tr><td><code>/light/blind</code> (toggle) · <code>/light/blind/on</code> · <code>/light/locate</code> · <code>/light/grab</code> · <code>/light/gm</code> 80</td><td>Blind; locate; grab from stage; grand master %</td></tr>
   </table>
   <div class="help" style="margin-top:10px">QLab-style addresses that start with <code>/workspace/…</code> also work, so most QLab Companion buttons can be pointed here.</div>
   <div class="modal-actions"><button class="primary" id="ohDone">Close</button></div>`, (root) => { $('#ohDone', root).onclick = closeModal; });
@@ -2024,10 +2033,10 @@ function showRelinkResults(results, files, folder) {
 }
 
 // ---------------- mode ----------------
-function setMode(m) {
+function setMode(m, opts = {}) {
   // parked fixtures are for rehearsals: offer to let them go before the show
-  if (m === 'show' && state.mode !== 'show' && lighting.park.size && confirm(`${lighting.park.size} fixture${lighting.park.size === 1 ? ' is' : 's are'} parked, so cues can’t change ${lighting.park.size === 1 ? 'it' : 'them'} on the rig.\n\nRelease ${lighting.park.size === 1 ? 'it' : 'them'} now? (Cancel keeps ${lighting.park.size === 1 ? 'it' : 'them'} parked.)`)) { lighting.parkRelease(); log('Released all parked fixtures'); }
-  if (m === 'show' && state.mode !== 'show' && lighting.prog.size && confirm(`The programmer is holding ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'}, which override${lighting.prog.size === 1 ? 's' : ''} your cues.\n\nClear the programmer now? (Cancel keeps it.)`)) { lighting.progClear(); log('Cleared the programmer'); }
+  if (m === 'show' && state.mode !== 'show' && lighting.park.size && !opts.quiet && confirm(`${lighting.park.size} fixture${lighting.park.size === 1 ? ' is' : 's are'} parked, so cues can’t change ${lighting.park.size === 1 ? 'it' : 'them'} on the rig.\n\nRelease ${lighting.park.size === 1 ? 'it' : 'them'} now? (Cancel keeps ${lighting.park.size === 1 ? 'it' : 'them'} parked.)`)) { lighting.parkRelease(); log('Released all parked fixtures'); }
+  if (m === 'show' && state.mode !== 'show' && lighting.prog.size && !opts.quiet && confirm(`The programmer is holding ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'}, which override${lighting.prog.size === 1 ? 's' : ''} your cues.\n\nClear the programmer now? (Cancel keeps it.)`)) { lighting.progClear(); log('Cleared the programmer'); }
   state.mode = m;
   document.body.classList.toggle('mode-show', m === 'show');
   document.body.classList.toggle('mode-edit', m === 'edit');
@@ -2128,6 +2137,77 @@ window.api.onOpenPath(openPath);
 window.api.onOscInStatus((s) => { state.oscIn = s; renderPills(); });
 window.api.onDisplaysChanged(() => log('Display connected/disconnected'));
 
+// ---------------- remote control: cue enable/disable, lighting programming ----------------
+// Enable (arm) or disable cues by number; on = null toggles. Every cue with that number changes.
+function setCueEnabled(num, on) {
+  const t = String(num).trim().toLowerCase();
+  const hits = allCues().filter((c) => String(c.number || '').trim().toLowerCase() === t);
+  if (!hits.length) { log(`No cue numbered ${num}`, 'err'); return; }
+  const want = on === null ? hits.every((c) => c.disabled) : on;
+  for (const c of hits) c.disabled = !want;
+  markDirty(); renderList(); if (state.mode === 'edit') renderInspector();
+  log(`Cue ${num} ${want ? 'enabled' : 'disabled'}`, 'in');
+}
+// find a group / palette / FX by id, name or number
+function findLightThing(list, key, numKey = 'number') {
+  const k = decodeURIComponent(String(key ?? '')).trim().toLowerCase();
+  return list.find((x) => x.id === key) || list.find((x) => String(x.name || '').trim().toLowerCase() === k) || (/^\d+$/.test(k) ? list.find((x) => String(x[numKey] ?? '') === k) || (numKey === 'index' ? list[Number(k) - 1] : null) : null) || null;
+}
+// "1-4,7" → fixture ids by fixture number
+function fixturesByNumbers(text) {
+  const want = new Set();
+  for (const part of String(text || '').split(/[,\s]+/)) {
+    const r = /^(\d+)(?:[-–](\d+))?$/.exec(part); if (!r) continue;
+    const a = Number(r[1]), b = r[2] ? Number(r[2]) : a;
+    for (let n = Math.min(a, b); n <= Math.max(a, b); n++) want.add(n);
+  }
+  return lighting.L.fixtures.filter((f) => want.has(Number(f.fid))).map((f) => f.id);
+}
+function remoteLight(cmd, args) {
+  const parts = cmd.split('/').map((x) => decodeURIComponent(x));
+  const num = (v, d) => (Number.isFinite(Number(v)) && v !== '' && v !== null && v !== undefined ? Number(v) : d);
+  const L = lighting.L, sel = lighting.selection;
+  const needSel = (what) => { if (!sel.length) { log(`${what}: no fixtures selected`, 'err'); return false; } return true; };
+  switch (parts[0]) {
+    case 'record': LightUI.quickRecord({ forceNew: parts[1] === 'new', fade: args[0], name: args[1] }); break;
+    case 'update': LightUI.quickUpdate(); break;
+    case 'clear': if (parts[1] === 'all') { lighting.select([]); lighting.progClear(); log('Programmer cleared (remote)'); } else LightUI.clearPress('remote'); break;
+    case 'select': {
+      if (parts[1] === 'none') lighting.select([]);
+      else if (parts[1] === 'all') lighting.select(L.fixtures.map((f) => f.id));
+      else if (parts[1] === 'group') { const g = findLightThing(L.groups.map((x, i) => ({ ...x, index: i + 1 })), parts[2] ?? args[0], 'index'); if (g) lighting.select(g.fixtures, args[1] === 'add' ? 'add' : 'set'); else log(`No group ${parts[2] ?? args[0]}`, 'err'); }
+      else if (parts[1] === 'fixture' || parts[1] === 'fixtures') { const ids = fixturesByNumbers(parts[2] ?? args[0]); if (ids.length) lighting.select(ids, args[1] === 'add' ? 'add' : 'set'); else log(`No fixtures ${parts[2] ?? args[0]}`, 'err'); }
+      else if (parts[1] === 'next' || parts[1] === 'previous') { if (window.LightUI && LightUI.stepSel) LightUI.stepSel(parts[1] === 'next' ? 1 : -1); }
+      break;
+    }
+    case 'intensity': if (needSel('Intensity')) lighting.progSet({ dimmer: Math.max(0, Math.min(1, num(args[0], 100) / 100)) }); break;
+    case 'palette': {
+      const kind = parts[1], key = parts[2] ?? args[0];
+      const pal = findLightThing(L.palettes.filter((p) => p.kind === kind), key);
+      if (!pal) { log(`No ${kind} palette ${key}`, 'err'); break; }
+      if (needSel('Palette')) lighting.progPalette(pal);
+      break;
+    }
+    case 'fx': {
+      if (parts[1] === 'stop') { lighting.progFxStop(null, sel.length ? sel : [...new Set([...lighting.progFx.keys()].map((k) => k.split('|')[0]))]); break; }
+      const fx = findLightThing(L.fx, parts[1] ?? args[0]);
+      if (!fx) { log(`No FX ${parts[1] ?? args[0]}`, 'err'); break; }
+      if (needSel('FX')) lighting.progFxApply(fx.id, {});
+      break;
+    }
+    case 'park':
+      if (parts[1] === 'release') { lighting.parkRelease(); log('Released all parked fixtures'); }
+      else if (needSel('Park')) { lighting.parkSet(sel, Math.max(0, Math.min(1, num(args[0], 100) / 100))); log(`Parked ${sel.length} fixture${sel.length === 1 ? '' : 's'}`); }
+      break;
+    case 'unpark': lighting.parkRelease(sel.length ? sel : undefined); log(sel.length ? `Unparked ${sel.length} fixture${sel.length === 1 ? '' : 's'}` : 'Released all parked fixtures'); break;
+    case 'blind': lighting.blind = parts[1] === 'on' ? true : parts[1] === 'off' ? false : !lighting.blind; lighting.emit('programmer'); log(lighting.blind ? 'Blind ON' : 'Blind off'); break;
+    case 'locate': if (needSel('Locate')) lighting.locate(); break;
+    case 'grab': if (window.LightUI) LightUI.grabStage(); break;
+    case 'gm': { lighting.gm = Math.max(0, Math.min(1, num(args[0], 100) / 100)); const g = $('#progGM'); if (g) { g.value = Math.round(lighting.gm * 100); const gv = $('#progGMv'); if (gv) gv.textContent = g.value + '%'; } break; }
+    default: log(`Unknown lighting command /light/${cmd}`, 'err');
+  }
+}
+
 window.api.onOscIn(({ address, args, from }) => {
   let a = address.replace(/^\/workspace\/[^/]+/, '');
   log(`OSC in ${address} ${args.join(' ')} (${from})`, 'in');
@@ -2158,6 +2238,10 @@ window.api.onOscIn(({ address, args, from }) => {
     else log(`Unknown action ${name}`, 'err');
     return;
   }
+  if (a.startsWith('/light/')) { remoteLight(a.slice(7), args); return; }
+  const mm = /^\/mode\/(show|edit|toggle)$/.exec(a);
+  if (mm) { setMode(mm[1] === 'toggle' ? (state.mode === 'show' ? 'edit' : 'show') : mm[1], { quiet: true }); return; }
+  if (a === '/save') { if (state.showPath) save(false); else log('Save from Stream Deck: save the show once in ShowCue first', 'err'); return; }
   // /stage/message "text" [1 = flash]
   if (a === '/stage/message') { StageFeed.setMessage(String(args[0] ?? ''), [1, true, '1', 'flash', 'true'].includes(args[1])); return; }
   if (a === '/stage/clear') { StageFeed.setMessage(''); return; }
@@ -2179,6 +2263,7 @@ window.api.onOscIn(({ address, args, from }) => {
     else if (m[2] === 'toggle') runAction({ action: 'cue-toggle', cue: num, fade: Number(args[0]) || 0 });
     else if (m[2] === 'next') nextTrack(num);
     else if (m[2] === 'go') fireByNumber(num, true);
+    else if (m[2] === 'enable' || m[2] === 'disable' || m[2] === 'armed') setCueEnabled(num, m[2] === 'enable' ? true : m[2] === 'disable' ? false : args.length ? !!Number(args[0]) || args[0] === true || args[0] === 'true' : null);
     else if (m[2] === 'stop' || m[2] === 'hardStop' || m[2] === 'panic') {
       const fade = m[2] === 'stop' ? 0.5 : m[2] === 'panic' ? 1.5 : 0;
       [...new Set(engine.instancesFor(num).map((i) => i.cue.id))].forEach((id) => stopCueUser(id, fade));
