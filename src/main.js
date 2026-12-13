@@ -15,6 +15,7 @@ const { AppLog } = require('./applog');
 const { Link } = require('./link');
 const decklink = require('./decklink');
 const { ControlApi } = require('./controlapi');
+const { McpServer, newToken: newClaudeToken } = require('./mcpserver');
 const { StageDisplay } = require('./stagedisplay');
 const { execFile } = require('child_process');
 const dmx = new DmxOutput();
@@ -38,7 +39,7 @@ let btnWin = null;
 let isDirty = false;
 let pendingOpenPath = null;
 let appState = { mode: 'edit', running: false, showPath: null };
-let applog = null, recovery = null, templates = null, link = null, control = null;
+let applog = null, recovery = null, templates = null, link = null, control = null, claude = null;
 let crashedLastTime = false, rendererRestarts = 0, sleepBlocker = null;
 const lockFile = () => path.join(app.getPath('userData'), 'running.lock');
 const logLine = (s) => { if (applog) applog.write(s); };
@@ -73,7 +74,10 @@ const defaultSettings = {
   stageEnabled: false,
   stagePort: 53080,
   stagePictures: true,
-  stageWindowDisplay: null
+  stageWindowDisplay: null,
+  claudeEnabled: false,
+  claudePort: 53020,
+  claudeToken: ''
 };
 function loadSettings() {
   try { return { ...defaultSettings, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) }; }
@@ -437,6 +441,27 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// ---------- Claude connection (MCP on 127.0.0.1) ----------
+// Tool calls go to the main window, which answers reads and asks the operator to Commit/Reject edits.
+const claudeCalls = new Map();
+let claudeSeq = 0;
+function startClaude() { if (claude) claude.start(Number(settings.claudePort) || 53020, !!settings.claudeEnabled, settings.claudeToken); }
+function callClaudeTool(tool, args, client) {
+  if (!mainWin || mainWin.isDestroyed()) return Promise.resolve({ text: 'ShowCue’s window isn’t open', isError: true });
+  const id = ++claudeSeq;
+  return new Promise((resolve) => {
+    // edits can sit waiting for the operator; the window gives up on its own after 2 minutes
+    const timer = setTimeout(() => { claudeCalls.delete(id); resolve({ text: 'ShowCue didn’t answer in time', isError: true }); }, 5 * 60 * 1000);
+    claudeCalls.set(id, { resolve, timer });
+    mainWin.webContents.send('claude:call', { id, tool, args, client });
+  });
+}
+// how Claude Desktop starts the stdio bridge: ShowCue's own executable running as Node
+function claudeBridge() {
+  const script = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'src', 'mcp-stdio.js') : path.join(__dirname, 'mcp-stdio.js');
+  return { command: process.execPath, args: [script], env: { ELECTRON_RUN_AS_NODE: '1' } };
+}
+
 // ---------- IPC ----------
 const SHOW_FILTERS = [{ name: 'ShowCue Show', extensions: ['showcue', 'json'] }];
 const MEDIA_EXT = ['wav', 'wave', 'mp3', 'm4a', 'aac', 'aif', 'aiff', 'flac', 'ogg', 'mp4', 'm4v', 'mov', 'webm', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
@@ -458,6 +483,7 @@ function registerIpc() {
     saveSettings();
     if (before.oscInPort !== settings.oscInPort || before.oscInEnabled !== settings.oscInEnabled) startOscIn();
     if (before.controlPort !== settings.controlPort || before.controlEnabled !== settings.controlEnabled) control.start(Number(settings.controlPort) || 53001, settings.controlEnabled !== false);
+    if (before.claudePort !== settings.claudePort || before.claudeEnabled !== settings.claudeEnabled || before.claudeToken !== settings.claudeToken) startClaude();
     if (before.stagePort !== settings.stagePort || before.stageEnabled !== settings.stageEnabled || before.stagePictures !== settings.stagePictures) startStage();
     applyDmxSettings();
     return settings;
@@ -544,6 +570,9 @@ function registerIpc() {
   });
   // Companion module connection
   ipcMain.on('cmod:show', (e, show) => control.setShow(show));
+  ipcMain.on('claude:result', (e, r) => { const p = claudeCalls.get(r && r.id); if (p) { claudeCalls.delete(r.id); clearTimeout(p.timer); p.resolve(r); } });
+  ipcMain.handle('claude:info', () => ({ ...claude.state(), token: settings.claudeToken, port: Number(settings.claudePort) || 53020, bridge: claudeBridge() }));
+  ipcMain.handle('claude:newToken', () => { settings.claudeToken = newClaudeToken(); saveSettings(); startClaude(); return settings.claudeToken; });
   ipcMain.on('cmod:state', (e, values) => control.setState(values));
   ipcMain.handle('cmod:status', () => ({ ...control.status, clients: control.count() }));
   // main/backup link
@@ -702,6 +731,13 @@ else {
       log: logLine,
       info: () => ({ version: app.getVersion(), hostname: os.hostname(), role: settings.backupMode ? 'backup' : 'main' })
     });
+    if (!settings.claudeToken) { settings.claudeToken = newClaudeToken(); saveSettings(); }
+    claude = new McpServer({
+      onCall: (tool, args, client) => callClaudeTool(tool, args, client),
+      onStatus: (st) => { if (mainWin) mainWin.webContents.send('claude:status', st); },
+      log: logLine,
+      info: () => ({ version: app.getVersion() })
+    });
     stage = new StageDisplay({ log: logLine, grab: async (width) => {
       const out = [];
       for (const [n, w] of outWins) if (w && !w.isDestroyed()) out.push({ n, jpeg: await grabScreen(w, width) });
@@ -720,6 +756,7 @@ else {
     createMainWindow();
     startOscIn();
     control.start(Number(settings.controlPort) || 53001, settings.controlEnabled !== false);
+    startClaude();
     startStage();
     if (settings.stageEnabled && settings.stageWindowDisplay) setTimeout(() => openStageWindow(settings.stageWindowDisplay), 1500);
     applyDmxSettings();
@@ -739,6 +776,6 @@ else {
     });
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', () => { if (stage) stage.stop(); if (stageWin && !stageWin.isDestroyed()) stageWin.destroy(); decklink.closeAll(); logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); });
+  app.on('will-quit', () => { if (stage) stage.stop(); if (stageWin && !stageWin.isDestroyed()) stageWin.destroy(); decklink.closeAll(); logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); if (claude) claude.stop(); });
   app.on('child-process-gone', (e, d) => logLine(`process gone: ${d.type} ${d.reason}`));
 }
