@@ -999,6 +999,8 @@ $('#cueBody').addEventListener('click', (e) => {
 $('#cueBody').addEventListener('dblclick', (e) => {
   const tr = e.target.closest('tr[data-id]');
   if (tr && state.mode === 'show') { const f = findCue(tr.dataset.id); if (f && !f.parent) { setPlayhead(state.show.cues.indexOf(f.cue)); } }
+  // edit mode: double-click a light cue to see what's in it
+  else if (tr && state.mode === 'edit') { const f = findCue(tr.dataset.id); if (f && f.cue.type === 'light') LightUI.cueInspector(f.cue); }
 });
 
 // ---------------- editing ----------------
@@ -1187,6 +1189,7 @@ function cueMenu(id) {
   if (hasWaveform(topCue)) items.push({ label: 'Show waveform', action: () => showOnTimeline(topCue) });
   if (edit && top && media) items.push({ label: 'Add lighting cues on the timeline…', action: () => { const g = wrapInGroup(c); if (g) showOnTimeline(g); } });
   if (c.type === 'light' && edit) {
+    items.push({ label: 'What’s in this cue…', action: () => LightUI.cueInspector(c) });
     items.push({ label: 'Edit in programmer…', action: () => { LightUI.loadCueForEdit(c); LightUI.setTab('programmer'); } });
     if (LightUI.editCue === c) items.push({ label: 'Update from programmer', action: () => LightUI.updateEditCue('merge') });
   }

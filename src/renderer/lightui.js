@@ -922,6 +922,7 @@
     const ses = ui.palSession; if (!ses) return;
     const pal = lighting.palette(ses.palId); if (!pal) { ui.palSession = null; return; }
     const inf = lighting.info.get(ses.fids[0]);
+    if (ses.cueId) { cueSessionBanner(p, ses, pal); return; }
     const b = el(`<div class="palsession">Editing <b>${esc(KIND_LABEL[pal.kind])} palette “${esc(pal.name)}”</b> for <b>${esc(inf ? typeName(inf) : 'fixtures')}</b> (${ses.fids.length}). Adjust the selected fixtures, then save.<div class="btnrow wrap"></div></div>`);
     const row = b.querySelector('.btnrow');
     const save = (onlySel) => {
@@ -947,6 +948,178 @@
       btn('Cancel', () => { lighting.progRelease(ses.fids); ui.palSession = null; renderProgrammer(); }, 'ghost'));
     p.appendChild(b);
   }
+  // A palette opened from the cue inspector: edit it on the fixtures that use it in that cue, then
+  // save it for every cue that uses the palette, or only for this cue (stored in the cue as values).
+  function cueSessionBanner(p, ses, pal) {
+    const c = (findCue(ses.cueId) || {}).cue;
+    const uses = cuesUsingPalette(pal.id).length;
+    const b = el(`<div class="palsession">Editing <b>${esc(KIND_LABEL[pal.kind])} palette “${esc(pal.name)}”</b> from cue <b>${esc(c ? cueTitle(c) : '?')}</b> (${ses.fids.length} fixture${ses.fids.length === 1 ? '' : 's'}). Adjust, then choose where the change goes.<div class="btnrow wrap"></div></div>`);
+    const row = b.querySelector('.btnrow');
+    const ev = btn(`Update palette everywhere (${uses} cue${uses === 1 ? '' : 's'})`, () => saveCuePalette('everywhere'), 'primary');
+    ev.title = 'Change the palette itself: every cue that uses it changes';
+    const jc = btn('Just this cue', () => saveCuePalette('cue'));
+    jc.title = 'Leave the palette alone: this cue keeps the new values as its own';
+    row.append(ev, jc, btn('Cancel', () => { lighting.progRelease(ses.fids); ui.palSession = null; renderProgrammer(); if (c) cueInspector(c); }, 'ghost'));
+    p.appendChild(b);
+  }
+  function saveCuePalette(where) {
+    const ses = ui.palSession; if (!ses || !ses.cueId) return;
+    const pal = lighting.palette(ses.palId), f = findCue(ses.cueId), c = f && f.cue;
+    if (!pal || !c) { ui.palSession = null; return; }
+    const feat = window.LightingEngine.KIND_FEATURE[pal.kind];
+    const attrs = feat ? F.FEATURES[feat] : F.ALL_ATTRS;
+    const vals = new Map();
+    for (const fid of ses.fids) {
+      const v = lighting.resolveSpec(fid, lighting.prog.get(fid) || {});
+      const keep = {}; for (const a of attrs) if (v[a] !== undefined) keep[a] = v[a];
+      if (Object.keys(keep).length) vals.set(fid, keep);
+    }
+    const name = `“${pal.name}”`;
+    if (where === 'everywhere') {
+      pal.byFixture = pal.byFixture || {}; pal.byType = pal.byType || {};
+      const typed = new Set();
+      for (const [fid, keep] of vals) {
+        pal.byFixture[fid] = keep;
+        const tk = lighting.typeKey(lighting.info.get(fid));
+        if (!typed.has(tk)) { typed.add(tk); pal.byType[tk] = keep; }
+      }
+      if (pal.kind === 'colour') { const hex = lighting.progHex.get(ses.fids[0]); if (hex) pal.hex = hex; }
+      if (pal.kind === 'intensity' && vals.size) { const first = vals.values().next().value; if (first.dimmer !== undefined) pal.generic = { dimmer: first.dimmer }; }
+      lighting.refreshPalette(pal.id);
+      log(`Updated palette ${name} everywhere (${cuesUsingPalette(pal.id).length} cues)`); toast(`Palette ${name} updated in every cue`);
+    } else {
+      const lt = c.light = c.light || emptyLight();
+      lt.fixtures = lt.fixtures || {};
+      for (const [fid, keep] of vals) {
+        const spec = { ...(lt.fixtures[fid] || {}) };
+        if (spec['@' + pal.kind] && spec['@' + pal.kind].p === pal.id) delete spec['@' + pal.kind];
+        lt.fixtures[fid] = { ...spec, ...keep };
+      }
+      // a group whose fixtures now all have their own values no longer needs the palette link
+      for (const [gid, spec] of Object.entries(lt.groups || {})) {
+        const g = lighting.group(gid);
+        if (g && spec['@' + pal.kind] && spec['@' + pal.kind].p === pal.id && g.fixtures.every((fid) => vals.has(fid))) {
+          delete spec['@' + pal.kind];
+          if (!Object.keys(spec).length) delete lt.groups[gid];
+        }
+      }
+      log(`Changed ${name} for cue ${cueTitle(c)} only`); toast(`Saved in ${cueTitle(c)} only – palette ${name} unchanged`);
+    }
+    lighting.progRelease(ses.fids);
+    ui.palSession = null; markDirty(); renderList(); renderInspector();
+    cueInspector(c);
+  }
+  // Open one palette from a cue in the programmer, on the fixtures of that cue that use it.
+  function editPaletteFromCue(c, pid) {
+    const pal = lighting.palette(pid); if (!pal) return;
+    const per = lighting.expandLight(c.light || emptyLight());
+    const fids = [...per].filter(([, spec]) => spec['@' + pal.kind] && spec['@' + pal.kind].p === pid).map(([fid]) => fid);
+    if (!fids.length) { toast('No fixtures in this cue use that palette'); return; }
+    closeModal();
+    startPaletteSession(pal, null, fids);
+    ui.palSession.cueId = c.id;
+    renderProgrammer();
+  }
+
+  // ---------- cue inspector: what's inside a light cue ----------
+  function cueTitle(c) { return `${c.number ? c.number + ' ' : ''}${c.name || 'Light cue'}`.trim(); }
+  const swatchHtml = (hex, title = '') => `<span class="ci-sw" style="background:${esc(hex)}" title="${esc(title)}"></span>`;
+  // The look up to and including a cue, in list order (light cues track): [light, …]
+  function trackedLightsTo(c) {
+    const f = findCue(c.id); if (!f) return [c.light];
+    const top = f.parent || f.cue;
+    const list = state.show.lists.find((Lx) => Lx.cues.includes(top));
+    const out = [];
+    const add = (x) => {
+      if (!x || x.disabled) return;
+      if (x.type === 'light' && x.light) out.push(x.light);
+      else if (x.type === 'group') { const t = (ch) => (ch.atAudioEnd ? Infinity : Number(ch.preWait) || 0); [...(x.children || [])].map((ch, i) => ({ ch, i })).sort((a, b) => t(a.ch) - t(b.ch) || a.i - b.i).forEach(({ ch }) => { if (ch === c) return; add(ch); }); }
+    };
+    if (list) for (const x of list.cues) { if (x === top) break; if (!x.manualOnly) add(x); }
+    if (f.parent) { // light inside a group: what plays before it in that group
+      const t = (ch) => (ch.atAudioEnd ? Infinity : Number(ch.preWait) || 0);
+      for (const ch of [...(f.parent.children || [])].filter((ch) => ch !== c && !ch.disabled && t(ch) <= t(c))) if (ch.type === 'light' && ch.light) out.push(ch.light);
+    }
+    out.push(c.light);
+    return out;
+  }
+  function previewCue(c) {
+    if (state.mode === 'show') { toast('Preview is for edit mode'); return; }
+    if (!ui.preview) ui.preview = { snap: lighting.snapshotStage() };
+    ui.preview.cueId = c.id;
+    lighting.stage.clear(); lighting.stageFx.clear(); lighting.stageRefs.clear();
+    for (const light of trackedLightsTo(c)) lighting.fireCue(light, { snap: true });
+    Alerts.set('lpreview', 'warn', `<b>PREVIEWING</b> · ${esc(cueTitle(c))} is on stage (tracked from the top of its list) <button data-lpreview="back">Put the stage back</button>`);
+    log(`Previewing ${cueTitle(c)} on stage`);
+  }
+  function endPreview() {
+    if (!ui.preview) return;
+    lighting.restoreStage(ui.preview.snap, 0.5);
+    ui.preview = null; Alerts.clear('lpreview');
+    log('Preview ended – stage put back');
+  }
+  function cueInspector(c) {
+    if (!c || c.type !== 'light') return;
+    const lt = c.light = c.light || emptyLight();
+    const per = lighting.expandLight(lt);
+    const from = new Map(); // fid -> where its values come from
+    for (const g of L().groups) if (lt.groups && lt.groups[g.id]) for (const fid of g.fixtures) from.set(fid, [...(from.get(fid) || []), g.name]);
+    for (const fid of Object.keys(lt.fixtures || {})) from.set(fid, [...(from.get(fid) || []), 'own']);
+    const pals = palettesIn(lt);
+    const palCell = (spec, kind) => { const r = spec['@' + kind]; const pal = r && lighting.palette(r.p); return pal ? `<button class="ci-pal k-${esc(kind)}" data-pal="${esc(pal.id)}">${kind === 'colour' && pal.hex ? swatchHtml(pal.hex) : ''}${esc(pal.name)}</button>` : null; };
+    const fxNames = (fid) => (lt.fx || []).filter((ref) => lighting.fxTargets(ref.targets).includes(fid)).map((ref) => (lighting.fxDef(ref) || {}).name + (ref.stop ? ' (stop)' : ''));
+    const order = [...per.keys()].sort((a, b) => (Number((lighting.fixture(a) || {}).fid) || 0) - (Number((lighting.fixture(b) || {}).fid) || 0));
+    const rows = order.map((fid) => {
+      const spec = per.get(fid), inf = lighting.info.get(fid), fx = lighting.fixture(fid) || {};
+      const v = lighting.resolveSpec(fid, spec);
+      const has = (feat) => F.FEATURES[feat].some((a) => spec[a] !== undefined);
+      const inten = palCell(spec, 'intensity') || (spec.dimmer !== undefined ? `${pct(spec.dimmer)}%` : '');
+      let col = palCell(spec, 'colour');
+      if (!col && has('colour') && inf) { const rgb = F.previewColour(inf, { ...inf.def, ...v }); col = `${swatchHtml(F.rgbToHex(rgb))}<span class="dim">own values</span>`; }
+      const pos = palCell(spec, 'position') || (has('position') ? `${spec.pan !== undefined ? 'pan ' + pct(spec.pan) + '%' : ''} ${spec.tilt !== undefined ? 'tilt ' + pct(spec.tilt) + '%' : ''}`.trim() || 'own values' : '');
+      const beam = palCell(spec, 'beam') || (has('beam') ? F.FEATURES.beam.filter((a) => spec[a] !== undefined).map((a) => F.ATTR_LABEL[a] || a).join(', ') : '');
+      const src = (from.get(fid) || []).map((x) => (x === 'own' ? 'fixture' : x)).join(' + ');
+      return `<tr data-fid="${esc(fid)}"><td><input type="checkbox" class="ci-pick"></td><td><b>${esc(String(fx.fid ?? ''))}</b> ${esc(fx.name || '')}</td><td>${inten || '<span class="dim">–</span>'}</td><td>${col || '<span class="dim">–</span>'}</td><td>${esc(pos) ? pos : '<span class="dim">–</span>'}</td><td>${beam || '<span class="dim">–</span>'}</td><td>${esc(fxNames(fid).join(', ')) || '<span class="dim">–</span>'}</td><td class="dim">${esc(src)}</td></tr>`;
+    }).join('');
+    const palRows = pals.map((p) => {
+      const pal = lighting.palette(p.id), n = cuesUsingPalette(p.id).length;
+      const nf = [...per.values()].filter((spec) => spec['@' + p.kind] && spec['@' + p.kind].p === p.id).length;
+      return `<tr><td><span class="lpal k-${esc(p.kind)}">${pal && p.kind === 'colour' && pal.hex ? swatchHtml(pal.hex) : ''}${esc(p.name)}</span></td><td class="dim">${esc(KIND_LABEL[p.kind] || p.kind)}</td><td>${nf} fixture${nf === 1 ? '' : 's'} here</td><td class="dim">used in ${n} cue${n === 1 ? '' : 's'}</td><td>${pal ? `<button data-editpal="${esc(p.id)}">Edit in programmer…</button>` : '<span class="dim">deleted</span>'}</td></tr>`;
+    }).join('');
+    const flags = [`fade ${Number(lt.fade) || 0} s`, lt.block ? 'block' : '', lt.clearFx ? 'stops earlier FX' : ''].filter(Boolean).join(' · ');
+    const previewing = ui.preview && ui.preview.cueId === c.id;
+    openModal(`<div class="cueinsp"><h2>Light cue ${esc(cueTitle(c))}</h2>
+      <div class="help">${esc(flags)} · ${per.size} fixture${per.size === 1 ? '' : 's'}${(lt.fx || []).length ? ` · ${(lt.fx || []).length} FX` : ''}</div>
+      <h4>Palettes used</h4>${palRows ? `<table class="ci-table">${palRows}</table>` : '<div class="help">No palettes – this cue stores its own values.</div>'}
+      <h4>Fixtures</h4>${rows ? `<table class="ci-table ci-fix"><thead><tr><th><input type="checkbox" class="ci-all" title="Select all"></th><th>Fixture</th><th>Intensity</th><th>Colour</th><th>Position</th><th>Beam</th><th>FX</th><th>From</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="help">Empty.</div>'}
+      <div class="modal-actions ci-actions">
+        <button id="ciPreview" ${state.mode === 'show' ? 'disabled title="Edit mode only"' : ''}>${previewing ? 'Put the stage back' : 'Preview on stage'}</button>
+        <span class="sp"></span>
+        <button id="ciSome" disabled>Open selected fixtures in programmer</button>
+        <button id="ciAll" class="primary">Open whole cue in programmer</button>
+        <button id="ciClose" class="ghost">Close</button>
+      </div></div>`, (body) => {
+      const root = body.querySelector('.cueinsp'); // listeners go on this, not the modal body (which is reused)
+      const picks = () => [...root.querySelectorAll('tr[data-fid]')].filter((tr) => tr.querySelector('.ci-pick').checked).map((tr) => tr.dataset.fid);
+      const sync = () => { const n = picks().length; const b = $('#ciSome', root); b.disabled = !n; b.textContent = n ? `Open ${n} fixture${n === 1 ? '' : 's'} in programmer` : 'Open selected fixtures in programmer'; };
+      root.addEventListener('change', (e) => { if (e.target.classList.contains('ci-all')) root.querySelectorAll('.ci-pick').forEach((x) => (x.checked = e.target.checked)); sync(); });
+      root.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-fid]');
+        const pb = e.target.closest('[data-pal],[data-editpal]');
+        if (pb) { editPaletteFromCue(c, pb.dataset.pal || pb.dataset.editpal); return; }
+        if (tr && !e.target.closest('input')) { const x = tr.querySelector('.ci-pick'); x.checked = !x.checked; sync(); }
+      });
+      $('#ciAll', root).onclick = () => { closeModal(); loadCueForEdit(c); setTab('programmer'); };
+      $('#ciSome', root).onclick = () => {
+        const fids = picks(); if (!fids.length) return;
+        const part = { groups: {}, fixtures: Object.fromEntries(fids.map((fid) => [fid, per.get(fid)])), fx: (lt.fx || []).filter((ref) => lighting.fxTargets(ref.targets).some((f) => fids.includes(f))) };
+        closeModal(); loadCueForEdit(c, part); setTab('programmer');
+      };
+      $('#ciPreview', root).onclick = () => { if (ui.preview && ui.preview.cueId === c.id) endPreview(); else previewCue(c); cueInspector(c); };
+      $('#ciClose', root).onclick = closeModal;
+    });
+  }
+
   let palTimer = null;
   function renderPalettesSoon(editor) { clearTimeout(palTimer); palTimer = setTimeout(() => { renderPalCols(); if (editor) renderPalEditor(); }, 150); }
   function countUses(pid) {
@@ -1499,6 +1672,7 @@
     ins.appendChild(list);
     const b = el('<div class="btnrow wrap"></div>');
     b.append(
+      btn('What’s in this cue…', () => cueInspector(c), 'primary'),
       btn('Load into programmer', () => { loadCueForEdit(c); setTab('programmer'); }),
       btn('Update (merge programmer)', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } lighting.mergeLight(lt, lighting.progToLight(false)); markDirty(); renderInspector(); renderList(); log(`Updated “${c.name}”`); }),
       btn('Replace with programmer', () => { if (!lighting.prog.size && !lighting.progFx.size) { alert('The programmer is empty.'); return; } const d = lighting.progToLight(false); lt.groups = d.groups; lt.fixtures = d.fixtures; lt.fx = d.fx; markDirty(); renderInspector(); renderList(); log(`Replaced “${c.name}”`); }),
@@ -1521,8 +1695,8 @@
 
   // ---------- editing an existing cue: Load into programmer → adjust → Update cue ----------
   function editCue() { const f = ui.editCue && findCue(ui.editCue); return f && f.cue.type === 'light' ? f.cue : null; }
-  function loadCueForEdit(c) {
-    lighting.loadLightToProgrammer(c.light || emptyLight());
+  function loadCueForEdit(c, part) {
+    lighting.loadLightToProgrammer(part || c.light || emptyLight());
     ui.editCue = c.id;
     log(`Loaded “${c.name}” into the programmer`); toast(`Editing “${c.number ? c.number + ' ' : ''}${c.name}” – adjust, then Update cue`);
     renderSelBar();
@@ -1593,6 +1767,7 @@
     for (const b of document.querySelectorAll('#featTabs [data-feat]')) b.onclick = () => { ui.feat = b.dataset.feat; renderProgrammer(); };
     plotCanvas = $('#plotCanvas'); plotCtx = plotCanvas.getContext('2d');
     plotEvents(); patchEvents();
+    $('#alertBanner').addEventListener('click', (e) => { if (e.target.closest('[data-lpreview]')) endPreview(); });
     new ResizeObserver(requestPlot).observe(plotCanvas);
     $('#progClear').onclick = () => clearPress('Clear button');
     $('#progLocate').onclick = () => lighting.locate();
@@ -1646,5 +1821,5 @@
     });
   }
 
-  window.LightUI = { init, parkDialog, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
+  window.LightUI = { init, cueInspector, previewCue, endPreview, get preview() { return ui.preview; }, parkDialog, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
 })();

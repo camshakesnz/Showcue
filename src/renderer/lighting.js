@@ -284,6 +284,24 @@
       this.emit('stage');
     }
     refresh() { this.emit('stage'); }
+    // Remember what's on stage (values each fixture is at or fading to, running cue FX, palette links),
+    // to put it back after previewing a look.
+    snapshotStage() {
+      const vals = new Map();
+      for (const [fid, st] of this.stage) vals.set(fid, new Map([...st].map(([a, e]) => [a, e.to])));
+      return { vals, fx: new Map(this.stageFx), refs: new Map(this.stageRefs) };
+    }
+    restoreStage(snap, fade = 0.5) {
+      if (!snap) return;
+      for (const [fid, st] of this.stage) {
+        const inf = this.info.get(fid); if (!inf) continue;
+        const was = snap.vals.get(fid);
+        for (const a of st.keys()) this.setStage(fid, a, was && was.has(a) ? was.get(a) : (inf.def[a] || 0), fade);
+      }
+      for (const [fid, was] of snap.vals) if (!this.stage.has(fid)) for (const [a, v] of was) this.setStage(fid, a, v, fade);
+      this.stageFx = new Map(snap.fx); this.stageRefs = new Map(snap.refs);
+      this.emit('stage');
+    }
     releaseAll(fade = 0) {
       for (const [fid, inf] of this.info) if (!inf.fix.independent) for (const a of F.attrsOf(inf)) this.setStage(fid, a, inf.def[a] || 0, F.ATTR_FEATURE[a] === 'intensity' ? fade : 0);
       this.stageFx.clear();
