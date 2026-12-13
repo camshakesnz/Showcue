@@ -270,6 +270,9 @@
       c.lineWidth = 3; c.strokeStyle = '#262b33';
       c.beginPath(); c.arc(x, y, g.r + 3.5, 0, Math.PI * 2); c.stroke();
       if (dim > 0.004) { c.strokeStyle = '#eef0f4'; c.beginPath(); c.arc(x, y, g.r + 3.5, -Math.PI / 2, -Math.PI / 2 + dim * Math.PI * 2); c.stroke(); }
+      if (v._off) { // disabled in Patch: a red cross through it
+        c.lineWidth = 2; c.strokeStyle = '#ef4444'; c.beginPath(); c.moveTo(x - g.r, y - g.r); c.lineTo(x + g.r, y + g.r); c.moveTo(x + g.r, y - g.r); c.lineTo(x - g.r, y + g.r); c.stroke();
+      }
       if (v._park !== undefined) { // parked: an amber square round it, and a P
         c.lineWidth = 2; c.strokeStyle = '#f59e0b'; c.strokeRect(x - g.r - 5, y - g.r - 5, (g.r + 5) * 2, (g.r + 5) * 2);
         c.fillStyle = '#f59e0b'; c.font = '700 9px system-ui'; c.textAlign = 'center'; c.fillText('P', x + g.r + 5, y - g.r - 6);
@@ -1036,8 +1039,8 @@
       const inf = lighting.info.get(f.id);
       const prof = inf && inf.profile;
       const groups = L().groups.filter((g) => g.fixtures.includes(f.id)).map((g) => g.name).join(', ');
-      return `<tr data-id="${f.id}" class="${ui.patchSel.includes(f.id) ? 'selected' : ''} ${bad.has(f.id) ? 'conflict' : ''}">
-        <td class="tnum">${esc(f.fid)}</td><td>${esc(f.name || '')}</td>
+      return `<tr data-id="${f.id}" class="${ui.patchSel.includes(f.id) ? 'selected' : ''} ${bad.has(f.id) ? 'conflict' : ''} ${f.disabled ? 'fix-off' : ''}">
+        <td class="tnum">${esc(f.fid)}</td><td>${esc(f.name || '')}${f.disabled ? ' <span class="offtag" title="Disabled: sends nothing">OFF</span>' : ''}</td>
         <td title="${esc(prof ? prof.source : '')}">${prof ? esc(prof.manufacturer + ' ' + prof.model) : '<span style="color:#fca5a5">missing profile</span>'}</td>
         <td>${esc(inf && inf.mode ? inf.mode.name : f.mode)}</td>
         <td>${f.universe}.${f.address}${bad.has(f.id) ? ' ⚠' : ''}</td><td>${inf && inf.mode ? inf.mode.footprint : ''}</td><td>${esc(groups)}</td></tr>`;
@@ -1062,6 +1065,7 @@
       s1.appendChild(bindInput(f, 'invertPan', { type: 'checkbox', label: 'Invert pan', after: () => changed('patch') }));
       s1.appendChild(bindInput(f, 'invertTilt', { type: 'checkbox', label: 'Invert tilt', after: () => changed('patch') }));
       s1.appendChild(bindInput(f, 'independent', { type: 'checkbox', label: 'Independent – block cues and Release don’t touch it (hazers, house lights)', after: () => changed('patch') }));
+      s1.appendChild(bindInput(f, 'disabled', { type: 'checkbox', label: 'Off – send nothing to this fixture (all its channels at 0). Cues keep it; turn it back on any time', after: () => { markDirty(); renderPatchSoon(); requestPlot(); log(`Fixture ${f.fid} ${f.name || ''} ${f.disabled ? 'disabled' : 'enabled'}`); } }));
       if (prof) {
         s1.appendChild(el(`<div class="help">${esc(prof.manufacturer)} ${esc(prof.model)} · ${esc(prof.source)} profile${inf.virtualDimmer ? ' · no dimmer channel: intensity scales the colour channels' : ''}</div>`));
         const chs = (inf.mode ? inf.mode.channels : []).map((c, i) => `<tr><td>${Number(f.address) + i}</td><td>${esc(c.name)}</td><td>${esc(c.fine ? (F.ATTR_LABEL[c.attr] || c.attr) + ' fine' : F.ATTR_LABEL[c.attr] || c.attr)}</td></tr>`).join('');
@@ -1070,7 +1074,8 @@
       }
     } else {
       const r = el('<div class="btnrow wrap"></div>');
-      r.append(btn('Re-address in a row…', () => readdress(sel)), btn('Renumber…', () => renumber(sel)));
+      r.append(btn('Re-address in a row…', () => readdress(sel)), btn('Renumber…', () => renumber(sel)),
+        btn(sel.every((f) => f.disabled) ? 'Turn them on' : 'Turn them off', () => { const off = !sel.every((f) => f.disabled); sel.forEach((f) => { f.disabled = off; }); markDirty(); renderPatch(); requestPlot(); log(`${sel.length} fixtures ${off ? 'disabled' : 'enabled'}`); }));
       s1.appendChild(r);
       const p = lighting.info.get(sel[0].id) && lighting.info.get(sel[0].id).profile;
       if (p && sel.every((f) => f.profile === sel[0].profile)) {

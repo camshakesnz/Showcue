@@ -87,9 +87,9 @@ function mockAddon() {
   ];
   return {
     info: () => ({ driver: true, version: '16.6.0', versionNumber: 0x10060000, sdk: '16.6' }),
-    devices: () => [{ index: 0, id: 'p123', name: 'UltraStudio Mock', model: 'UltraStudio HD Mini', output: true, modes }],
+    devices: () => [{ index: 0, id: 'p123', persistentId: 'p123', topologicalId: 't5.0', handle: 'hmock', legacyId: '0:UltraStudio Mock', name: 'UltraStudio Mock', model: 'UltraStudio HD Mini', output: true, modes }],
     open: (id, mode) => {
-      if (id !== 'p123') throw new Error('That DeckLink device isn’t connected.');
+      if (!['p123', 't5.0', 'hmock', '0:UltraStudio Mock'].includes(id)) throw new Error('That DeckLink device isn’t connected.');
       const m = modes.find((x) => x.id === mode);
       if (!m) throw new Error('That video mode isn’t available on this device.');
       const o = { pushed: 0, last: null, w: 0, h: 0, t0: Date.now(), fps: m.fps };
