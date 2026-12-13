@@ -1,7 +1,26 @@
 // Feedbacks: change a key's look from ShowCue's live state.
-import { buttonChoices, cueChoices, listChoices } from './actions.js'
+import { buttonChoices, cueChoices, listChoices, groupChoices } from './actions.js'
 
-export const FEEDBACK_IDS = ['cue_running', 'button_active', 'paused', 'blackout', 'dmx', 'show_mode', 'standby_is', 'list_shown', 'remaining_below', 'connection', 'main_lost']
+export const FEEDBACK_IDS = [
+	'cue_running',
+	'button_active',
+	'paused',
+	'blackout',
+	'dmx',
+	'show_mode',
+	'standby_is',
+	'list_shown',
+	'remaining_below',
+	'connection',
+	'main_lost',
+	'cue_disabled',
+	'last_fired',
+	'programmer_active',
+	'parked',
+	'blind',
+	'group_selected',
+	'editing_cue',
+]
 
 const ON = { color: 0x000000, bgcolor: 0xffc800 }
 
@@ -11,6 +30,7 @@ export function buildFeedbacks(self) {
 	const cueChoicesNow = cueChoices(self)
 	const buttons = buttonChoices(self)
 	const lists = listChoices(self, false)
+	const groups = groupChoices(self)
 	return {
 		cue_running: {
 			type: 'boolean',
@@ -81,6 +101,51 @@ export function buildFeedbacks(self) {
 				if (fb.options.when === 'none') return !main?.connected && !backup?.connected
 				return !main?.connected
 			},
+		},
+		cue_disabled: {
+			type: 'boolean',
+			name: 'Cue is disabled',
+			description: 'For an enable/disable toggle key',
+			defaultStyle: { color: 0x999999, bgcolor: 0x3f3f46 },
+			options: [{ type: 'dropdown', id: 'cue', label: 'Cue number', choices: cueChoicesNow, default: cueChoicesNow[0]?.id ?? '', allowCustom: true, minChoicesForSearch: 8 }],
+			callback: (fb) => String(st().disabled || '').split('|').includes(String(fb.options.cue)),
+		},
+		last_fired: {
+			type: 'boolean',
+			name: 'Cue was the last one fired',
+			defaultStyle: { color: 0xffffff, bgcolor: 0x1d4ed8 },
+			options: [{ type: 'dropdown', id: 'cue', label: 'Cue number', choices: cueChoicesNow, default: cueChoicesNow[0]?.id ?? '', allowCustom: true, minChoicesForSearch: 8 }],
+			callback: (fb) => String(st().last_number || '') === String(fb.options.cue),
+		},
+		programmer_active: {
+			type: 'boolean',
+			name: 'Lighting: programmer has values',
+			defaultStyle: { color: 0x000000, bgcolor: 0xffc800 },
+			options: [],
+			callback: () => Number(st().programmer_count) > 0,
+		},
+		parked: {
+			type: 'boolean',
+			name: 'Lighting: fixtures are parked',
+			defaultStyle: { color: 0x000000, bgcolor: 0xff9900 },
+			options: [],
+			callback: () => Number(st().parked_count) > 0,
+		},
+		blind: { type: 'boolean', name: 'Lighting: Blind is on', defaultStyle: { color: 0xffffff, bgcolor: 0x1d4ed8 }, options: [], callback: () => st().blind === '1' },
+		group_selected: {
+			type: 'boolean',
+			name: 'Lighting: group is selected',
+			description: 'Exactly that group’s fixtures are selected',
+			defaultStyle: ON,
+			options: [{ type: 'dropdown', id: 'group', label: 'Group', choices: groups, default: groups[0].id, allowCustom: true }],
+			callback: (fb) => String(st().sel_group || '') === String(fb.options.group),
+		},
+		editing_cue: {
+			type: 'boolean',
+			name: 'Lighting: a cue is being edited in the programmer',
+			defaultStyle: { color: 0x000000, bgcolor: 0xffc800 },
+			options: [],
+			callback: () => String(st().editing_cue || '') !== '',
 		},
 		main_lost: {
 			type: 'boolean',

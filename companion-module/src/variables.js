@@ -19,6 +19,15 @@ const FIXED = {
 	link: 'Main/backup link status',
 	role: 'This ShowCue is main or backup',
 	connection: 'Connection (Main / Backup only / Disconnected)',
+	last_number: 'Last cue fired: number',
+	last_name: 'Last cue fired: name',
+	programmer_count: 'Lighting: fixtures in the programmer',
+	parked_count: 'Lighting: fixtures parked',
+	blind: 'Lighting: Blind on (1/0)',
+	gm: 'Lighting: grand master (%)',
+	selection_count: 'Lighting: fixtures selected',
+	selection: 'Lighting: selection',
+	editing_cue: 'Lighting: cue being edited',
 }
 
 export function buildVariables(self) {

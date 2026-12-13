@@ -75,6 +75,7 @@ if (!c.connected) {
 	await sleep(1200)
 	ok(String(got.state.running).split('|').includes(first.number), `GO → ${first.number} running (running=${got.state.running}), remaining ${got.state.remaining}`)
 	ok(L.feedbacks.cue_running.callback({ options: { cue: first.number } }) === true, 'feedback “cue running” is on')
+	ok(L.feedbacks.last_fired.callback({ options: { cue: first.number } }) === true && got.state.last_number === first.number, `last cue fired is ${got.state.last_number}`)
 	ok(Number(got.state.progress) >= 0 && /^-\d+:\d\d$/.test(got.state.remaining || ''), `countdown variable ${got.state.remaining}, progress ${got.state.progress}%`)
 	const vv = variableValues(live, got.state)
 	ok(vv.standby_number !== undefined && vv.list, `variables: standby ${vv.standby_number}, list ${vv.list}, mode ${vv.mode}`)
@@ -98,6 +99,40 @@ if (!c.connected) {
 			await sleep(600)
 			ok(L.feedbacks.button_active.callback({ options: { button: b.index } }) === false, `pressed again → off`)
 		}
+	}
+	// enable / disable a cue
+	const second = got.show.cues.find((x) => x.top && x.number && x.number !== first.number)
+	L.actions.cue_enable.callback({ options: { op: 'toggle', cue: second.number } })
+	await sleep(400)
+	ok(L.feedbacks.cue_disabled.callback({ options: { cue: second.number } }) === true, `toggle → cue ${second.number} disabled (feedback on)`)
+	L.actions.cue_enable.callback({ options: { op: 'enable', cue: second.number } })
+	await sleep(400)
+	ok(L.feedbacks.cue_disabled.callback({ options: { cue: second.number } }) === false, 'enable → feedback off')
+	// lighting programming
+	if ((got.show.groups || []).length) {
+		const g = got.show.groups[0]
+		L.actions.light_select_group.callback({ options: { group: g.id, add: false } })
+		await sleep(400)
+		ok(L.feedbacks.group_selected.callback({ options: { group: g.id } }) === true && got.state.selection_count !== '0', `select group “${g.name}” → group feedback on (${got.state.selection})`)
+		L.actions.light_intensity.callback({ options: { level: 80 } })
+		await sleep(400)
+		ok(L.feedbacks.programmer_active.callback({ options: {} }) === true, `intensity → programmer has ${got.state.programmer_count} fixture(s)`)
+		const before = got.show.cues.length
+		L.actions.light_record.callback({ options: { to: 'new', fade: 1 } })
+		await sleep(1600)
+		ok(got.show.cues.length === before + 1 && got.show.cues.some((x) => x.type === 'light'), 'Record → a new light cue in the show')
+		L.actions.light_clear.callback({ options: { how: 'all' } })
+		await sleep(400)
+		ok(L.feedbacks.programmer_active.callback({ options: {} }) === false && got.state.selection_count === '0', 'Clear everything → programmer empty')
+		L.actions.light_select_fixtures.callback({ options: { fixtures: '1', add: false } })
+		L.actions.light_park.callback({ options: { op: 'park', level: 100 } })
+		await sleep(400)
+		ok(L.feedbacks.parked.callback({ options: {} }) === true, `Park → ${got.state.parked_count} parked`)
+		L.actions.light_park.callback({ options: { op: 'release' } })
+		L.actions.light_blind.callback({ options: { mode: 'toggle' } })
+		await sleep(400)
+		ok(L.feedbacks.parked.callback({ options: {} }) === false && L.feedbacks.blind.callback({ options: {} }) === true, 'Release park → off; Blind toggle → on')
+		L.actions.light_blind.callback({ options: { mode: 'off' } })
 	}
 	L.actions.panic.callback({ options: {} })
 	L.actions.panic.callback({ options: {} })
