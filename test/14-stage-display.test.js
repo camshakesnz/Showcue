@@ -56,8 +56,9 @@ module.exports = async function (h) {
  openSettings(); await sleep(600); document.querySelector('.set-tabs [data-set="control"]').click(); await sleep(800);
  R.setSec=/Stage display/.test(document.getElementById('setStage').textContent) && document.getElementById('sdOn').checked;
  // full-screen window on a display
- const ds=await window.api.listDisplays(); R.win=await window.api.stageWindow(ds[0].id); await sleep(1500);
- const st=await window.api.stageStatus(); R.clients=st.clients; R.winOpen=st.window;
+ const ds=await window.api.listDisplays(); R.win=await window.api.stageWindow(ds[0].id);
+ let st={}; for(let k=0;k<40;k++){ await sleep(250); st=await window.api.stageStatus(); if(st.clients>=2&&st.window) break; } // the window can take a few seconds to connect on a busy machine
+ R.clients=st.clients; R.winOpen=st.window;
  await window.api.stageWindow(null); closeModal();
  await sleep(4000); // OSC message arrives meanwhile
  R.oscMsg=StageFeed.message;
