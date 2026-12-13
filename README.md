@@ -36,6 +36,7 @@ It runs on macOS and Windows.
 - [Screens](#screens)
 - [Lighting](#lighting)
 - [Companion module](#companion-module)
+- [Claude](#claude)
 - [Remote control (OSC)](#remote-control-osc)
 - [Feedback to Companion](#feedback-to-companion)
 - [Main and backup machines](#main-and-backup-machines)
@@ -407,6 +408,17 @@ What the module gives you:
 - **Main and backup:** commands go to both machines, and the backup ignores them while it's following the main. If the main drops out, feedback comes from the backup.
 
 ShowCue listens for the module on **TCP port 53001**, which you can change in Settings. The protocol is newline-delimited JSON: the module sends `{"cmd":"osc","address":"/go","args":[]}` using the same addresses as OSC in. ShowCue replies with `hello`, `show` (lists, cues and buttons) and `state` messages.
+
+## Claude
+
+Claude (Claude Code or Claude Desktop on the same computer) can read the open show and propose changes while ShowCue runs – no restart.
+
+- **Turn it on:** Settings › Control › Claude › *Let Claude connect*. It listens on `127.0.0.1` only (port 53020), with an access token, so nothing else on the network can reach it.
+- **Claude Code:** press *Copy command* and paste it in Terminal (`claude mcp add --transport http showcue http://127.0.0.1:53020/mcp --header "Authorization: Bearer …"`).
+- **Claude Desktop:** press *Copy config*, add it to `claude_desktop_config.json` (Settings › Developer › Edit Config) and restart Claude. It runs a small bridge using ShowCue's own program, which reads the token from ShowCue's settings.
+- **Read:** the show and its lists, every cue's fields, what's running / standby / the last cue / the live look, the lighting patch (fixtures, groups, palettes, FX), media files in the show folder, and the log.
+- **Edit:** add, change, move, delete, enable/disable cues and record light cue looks (fixtures or groups with intensity, colour, palettes, raw attributes). Several changes can come as one batch.
+- **Safety:** edits only work in **edit mode** with **Allow Claude to edit** on (the Claude pill in the top bar, or Settings). That switch turns itself off whenever ShowCue starts or opens a show. Every change shows a card – Claude wants to change the show – listing exactly what it does; nothing happens until you press **Commit** (Reject, Esc, or 2 minutes without an answer rejects it). A committed change is one Undo step, logged as `Claude: …`, and isn't saved until you save. Claude has no tool to fire, stop or GO cues.
 
 ## Remote control (OSC)
 

@@ -612,3 +612,22 @@ button.park.on { background: #92400e; border-color: #f59e0b; color: #fff; font-w
 /* disabled fixtures (Patch › Off) */
 tr.fix-off td { opacity: .55; }
 .offtag { background: #7f1d1d; color: #fff; font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 3px; }
+
+/* Claude: Commit / Reject card for a proposed change */
+#pillClaude { cursor: pointer; }
+#claudeAsk { position: fixed; inset: 0; z-index: 9000; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; }
+#claudeAsk .ca-card { width: min(640px, 92vw); max-height: 70vh; display: flex; flex-direction: column; background: #1b1d22; border: 2px solid #d97757; border-radius: 10px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6); padding: 16px 18px; color: #e5e7eb; }
+#claudeAsk .ca-h { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+#claudeAsk .ca-badge { background: #d97757; color: #111; border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 800; letter-spacing: 0.05em; margin-right: 4px; }
+#claudeAsk .ca-who { color: #9ca3af; font-size: 12px; font-weight: 400; margin-left: 6px; }
+#claudeAsk .ca-sum { font-weight: 600; margin-bottom: 6px; }
+#claudeAsk .ca-list { margin: 0 0 8px 0; padding-left: 22px; overflow: auto; line-height: 1.45; }
+#claudeAsk .ca-warn { color: #fcd34d; font-size: 13px; margin-bottom: 8px; }
+#claudeAsk .ca-foot { display: flex; align-items: center; gap: 8px; }
+#claudeAsk .ca-foot .sp { flex: 1; }
+#claudeAsk .ca-t { color: #9ca3af; font-size: 12px; }
+#claudeAsk .ca-foot button { font-size: 15px; padding: 7px 18px; }
+#claudeAsk .ca-yes { background: #15803d; border-color: #16a34a; color: #fff; font-weight: 700; }
+#claudeAsk .ca-help { color: #9ca3af; font-size: 12px; margin-top: 8px; }
+.ca-copy { display: flex; gap: 8px; align-items: center; }
+.ca-copy code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: rgba(255, 255, 255, 0.06); padding: 4px 6px; border-radius: 4px; font-size: 12px; }

@@ -175,6 +175,7 @@ async function loadShow(data, path, opts = {}) {
   renderAll();
   refreshMedia();
   if (window.LinkCtl) LinkCtl.showChanged();
+  if (window.Claude) Claude.showOpened();
   log(`Opened ${path ? baseName(path) : 'new show'}`);
 }
 
@@ -727,6 +728,7 @@ function renderPills() {
   pu.textContent = `${nu} can’t play`;
   pu.classList.toggle('hidden', nu === 0);
   if (window.LinkCtl) LinkCtl.renderPill();
+  if (window.Claude) Claude.renderPill();
 }
 
 // ---------------- active cues panel ----------------
@@ -1826,6 +1828,7 @@ async function openSettings() {
       <div class="help">Hog 4 PC: turn on OSC input in Setup › Network (or Control Panel › Network), set the port (7001 here), and put the Hog PC’s IP address above.</div></div>
     <div id="setFeedback"></div>
     <div id="setStage" class="setsync"></div>
+    <div id="setClaude" class="setsync"></div>
     </div>
     <div class="set-pane" data-pane="link"><div id="setLink"></div></div>
     <div class="modal-actions"><button class="primary" id="setDone">Done</button></div>`, (root) => {
@@ -1942,6 +1945,7 @@ async function openSettings() {
     $('#setOscOn', root).onchange = (e) => applySettings({ oscInEnabled: e.target.checked });
     $('#setCtlPort', root).onchange = (e) => applySettings({ controlPort: Number(e.target.value) || 53001 });
     $('#setCtlOn', root).onchange = (e) => applySettings({ controlEnabled: e.target.checked });
+    if (window.Claude) Claude.renderSettings(root);
     $('#setTitle', root).oninput = (e) => { state.show.title = e.target.value; markDirty(); };
     $('#setGuard', root).oninput = (e) => { sh.goGuard = Number(e.target.value) || 0; markDirty(); };
     $('#setPanic', root).oninput = (e) => { sh.panicFade = Number(e.target.value) || 0; markDirty(); };

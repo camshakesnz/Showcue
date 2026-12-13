@@ -57,7 +57,8 @@
     },
     "asarUnpack": [
       "node_modules/ffmpeg-static/**",
-      "node_modules/showcue-decklink/**"
+      "node_modules/showcue-decklink/**",
+      "src/mcp-stdio.js"
     ],
     "npmRebuild": false
   },
