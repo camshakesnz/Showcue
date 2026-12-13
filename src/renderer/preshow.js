@@ -90,6 +90,9 @@ const Preshow = {
       else add('ok', `Lighting: DMX on, ${(L.outputs || []).filter((o) => o.enabled !== false).length} universe output(s)`, `${(L.fixtures || []).length} fixtures`);
     }
 
+    const offFix = (L.fixtures || []).filter((f) => f.disabled);
+    if (offFix.length) add('warn', `Lighting: ${offFix.length} fixture${offFix.length === 1 ? ' is' : 's are'} turned off in Patch`, offFix.map((f) => `${f.fid} ${f.name || ''}`.trim()).join(', '));
+
     // ---- OSC ----
     const oscCues = used('osc');
     const dests = (show.settings.oscDestinations || []).filter((d) => oscCues.some((c) => (c.destination || (show.settings.oscDestinations[0] || {}).id) === d.id));

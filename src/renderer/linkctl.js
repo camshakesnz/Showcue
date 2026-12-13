@@ -95,7 +95,7 @@ const LinkCtl = {
   apply(ev) {
     const cueOf = (id) => { const f = findCue(id); return f ? f.cue : null; };
     switch (ev.type) {
-      case 'fire': { const c = cueOf(ev.cueId); if (c) { fireCue(c, { fromLink: true }); log(`↳ ${c.number || ''} ${c.name} (from main)`, 'in'); } else log('Main fired a cue this show doesn’t have – get the show from the main', 'err'); break; }
+      case 'fire': { const c = cueOf(ev.cueId); if (c) { fireCue(c, { fromLink: true, now: !!ev.now }); log(`↳ ${c.number || ''} ${c.name} (from main)`, 'in'); } else log('Main fired a cue this show doesn’t have – get the show from the main', 'err'); break; }
       case 'stopCue': stopCueUser(ev.cueId, ev.fade, { fromLink: true }); break;
       case 'stopAll': stopAll({ fromLink: true }); break;
       case 'panic': engine.panic(Number(ev.fade) || 1.5); break;

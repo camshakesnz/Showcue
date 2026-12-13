@@ -433,7 +433,7 @@
       if (editable()) select(c.id, { fromTimeline: true });
       const move = (to) => { c.preWait = Math.max(0, Math.round(to * 100) / 100); markDirty(); sortChildren(m.cue); renderList(); renderInspector(); requestDraw(); log(`Moved ${markerLabel(c)} to ${fmtT(c.preWait, true)}`); };
       items.push({ header: `${markerLabel(c)}${c.atAudioEnd ? ' · song end' : ' · ' + fmtT(Number(c.preWait) || 0, true)}` });
-      items.push({ label: 'Fire now', action: () => { if (!controlBlocked('Fire')) { fireCue(c); log(`Fire ${markerLabel(c)}`, 'in'); } } });
+      items.push({ label: 'Fire now', action: () => { if (!controlBlocked('Fire')) { fireCue(c, { now: true }); log(`Fire ${markerLabel(c)}`, 'in'); } } });
       if (editable() && timed) {
         items.push('-');
         items.push({ label: `Move here (${fmtT(t, true)})`, action: () => move(t) });
@@ -590,12 +590,21 @@
     const wrapBtn = document.getElementById('tlWrap');
     if (wrapBtn) wrapBtn.classList.toggle('hidden', !c || c.type === 'group');
   }
-  // In show mode the timeline follows whatever song is running.
+  // The timeline follows the group that's running (in show mode, any song too), in show and edit mode: when one starts
+  // it jumps to it, even though GO has moved standby on to the next cue. Clicking another cue while it
+  // runs still shows that one (we only jump when a new one starts); when the followed one ends, the
+  // timeline goes back to the selected cue. In show mode it always shows what's running.
+  let followed = null; // instance id we last jumped to
   function followRunning() {
-    if (state.mode !== 'show' || panel.classList.contains('hidden')) return;
-    const run = engine.instances.filter((i) => i.live && !i.parent && i.state === 'running' && (i.kind === 'group' || i.kind === 'audio' || i.kind === 'video') && masterOf(i.cue)).pop();
-    if (run && run.cue.id !== tl.ownerId) setOwner(run.cue.id);
-    if (run) requestDraw();
+    if (panel.classList.contains('hidden') || tl.pinned) return;
+    const run = engine.instances.filter((i) => i.live && !i.parent && i.state === 'running' && ((i.kind === 'group' && (i.cue.children || []).length) || (state.mode === 'show' && (i.kind === 'audio' || i.kind === 'video') && masterOf(i.cue)))).pop();
+    if (run) {
+      if (state.mode === 'show' ? run.cue.id !== tl.ownerId : run.id !== followed) { followed = run.id; setOwner(run.cue.id); }
+      requestDraw();
+    } else if (followed !== null) {
+      followed = null;
+      if (state.mode === 'edit') setOwnerFromSelection();
+    }
   }
 
   function toggle(show) {

@@ -668,6 +668,8 @@
       const buf = (u) => { let b = bufs.get(u); if (!b) { b = new Uint8Array(512); bufs.set(u, b); } return b; };
       for (const [fid, inf] of this.info) {
         if (!inf.mode) continue;
+        // a disabled fixture (Patch › Off) gets zeros on its channels, whatever cues and the programmer say
+        if (inf.fix.disabled) { buf(inf.uni); this.last.set(fid, { ...inf.def, _dim: 0, _off: true }); continue; }
         const vals = {};
         for (const a of F.attrsOf(inf)) vals[a] = this.current(fid, a);
         for (const kind of ['intensity', 'position', 'colour', 'beam']) { const fx = this.stageFx.get(fid + '|' + kind); if (fx) this.applyFx(fx, vals, inf, (t - fx.t0) / 1000); }

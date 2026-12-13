@@ -96,17 +96,32 @@ static uint32_t fromFourcc(const std::string& s) {
   return ((uint32_t)(uint8_t)s[0] << 24) | ((uint32_t)(uint8_t)s[1] << 16) | ((uint32_t)(uint8_t)s[2] << 8) | (uint32_t)(uint8_t)s[3];
 }
 
-// A device's stable id: its persistent id when the driver has one, else "<index>:<name>".
-static std::string deviceId(IDeckLink* dl, int index, const std::string& name) {
+// Stable ids for a device, so each screen always goes to the same physical connector whatever order the
+// driver lists devices in. Best first: the persistent id (survives reboots and re-plugging), then the
+// topological id (the slot / port it's in, plus the sub-device on multi-output cards), then the
+// driver's device handle. "<index>:<name>" (enumeration order) is only the last resort.
+struct DevIds { std::string id, persistent, topological, handle, legacy; };
+static DevIds deviceIds(IDeckLink* dl, int index, const std::string& name) {
+  DevIds d;
+  d.legacy = std::to_string(index) + ":" + name;
   IDeckLinkProfileAttributes* attr = nullptr;
-  std::string id;
   if (dl->QueryInterface(IID_IDeckLinkProfileAttributes, (void**)&attr) == S_OK && attr) {
-    int64_t pid = 0;
-    if (attr->GetInt(BMDDeckLinkPersistentID, &pid) == S_OK) id = "p" + std::to_string(pid);
+    int64_t v = 0;
+    if (attr->GetInt(BMDDeckLinkPersistentID, &v) == S_OK) d.persistent = "p" + std::to_string(v);
+    int64_t topo = 0, sub = 0;
+    if (attr->GetInt(BMDDeckLinkTopologicalID, &topo) == S_OK) {
+      d.topological = "t" + std::to_string(topo);
+      if (attr->GetInt(BMDDeckLinkSubDeviceIndex, &sub) == S_OK) d.topological += "." + std::to_string(sub);
+    }
+    dlstring_t h = nullptr;
+    if (attr->GetString(BMDDeckLinkDeviceHandle, &h) == S_OK && h) { std::string hs = takeString(h); if (!hs.empty()) d.handle = "h" + hs; }
     attr->Release();
   }
-  if (id.empty()) id = std::to_string(index) + ":" + name;
-  return id;
+  d.id = !d.persistent.empty() ? d.persistent : !d.topological.empty() ? d.topological : !d.handle.empty() ? d.handle : d.legacy;
+  return d;
+}
+static bool idMatches(const DevIds& d, const std::string& want) {
+  return want == d.id || (!d.persistent.empty() && want == d.persistent) || (!d.topological.empty() && want == d.topological) || (!d.handle.empty() && want == d.handle) || want == d.legacy;
 }
 
 struct ModeInfo { uint32_t id; std::string name; long width, height; double fps; int64_t duration, scale; bool interlaced, bgra; };
@@ -328,7 +343,12 @@ static Napi::Value Devices(const Napi::CallbackInfo& info) {
     if (dl->GetModelName(&s) == S_OK) model = takeString(s);
     Napi::Object d = Napi::Object::New(env);
     d.Set("index", index);
-    d.Set("id", deviceId(dl, index, name));
+    DevIds ids = deviceIds(dl, index, name);
+    d.Set("id", ids.id);
+    d.Set("persistentId", ids.persistent);
+    d.Set("topologicalId", ids.topological);
+    d.Set("handle", ids.handle);
+    d.Set("legacyId", ids.legacy);
     d.Set("name", name);
     d.Set("model", model);
     IDeckLinkOutput* out = nullptr;
@@ -371,7 +391,7 @@ static Napi::Value Open(const Napi::CallbackInfo& info) {
   while (it->Next(&dl) == S_OK && dl) {
     dlstring_t s = nullptr; std::string name;
     if (dl->GetDisplayName(&s) == S_OK) name = takeString(s);
-    if (!match && deviceId(dl, index, name) == want) { match = dl; match->AddRef(); }
+    if (!match && idMatches(deviceIds(dl, index, name), want)) { match = dl; match->AddRef(); }
     dl->Release();
     index++;
   }

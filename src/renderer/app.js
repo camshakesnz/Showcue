@@ -441,6 +441,21 @@ function videoOutputs() {
   }
   return s.videoOutputs;
 }
+// Screens on DeckLink devices are saved by the device's stable id (persistent id, else the slot it's in).
+// Older settings may hold an enumeration-order id ("0:UltraStudio…") or another of the device's ids:
+// move them onto the stable one, so each screen keeps going to the same physical connector.
+function remapDecklinkIds(devices) {
+  let changed = 0;
+  for (const o of videoOutputs()) {
+    if (!o.decklink || !o.decklink.id || (devices || []).some((d) => d.id === o.decklink.id)) continue;
+    const d = (devices || []).find((x) => [x.legacyId, x.persistentId, x.topologicalId, x.handle].filter(Boolean).includes(o.decklink.id));
+    if (!d) continue;
+    log(`${o.name}: DeckLink ${d.name} now saved by its ${d.persistentId === d.id ? 'persistent' : d.topologicalId === d.id ? 'slot' : 'device'} id, so it stays on the same connector`);
+    o.decklink.id = d.id; o.decklink.name = d.name; changed++;
+  }
+  if (changed) applySettings({ videoOutputs: videoOutputs() });
+  return changed;
+}
 const outputWaiters = new Map();
 async function ensureOutput(screens = [1]) {
   const open = await window.api.openOutputs();
@@ -801,6 +816,12 @@ function renderActive() {
     $('#nowTime').textContent = '–:––';
     $('#nowTime').classList.remove('ending');
   }
+  // what was fired last, and which lighting look is live
+  const lf = state.lastFired, lk = lighting.liveLook;
+  const lastTxt = (lf ? `LAST  ${lf.number ? lf.number + ' ' : ''}${lf.name}` : '') ;
+  const lightTxt = lk ? `LIGHTS  ${lk.label}` : '';
+  const nl = $('#nowLast');
+  if (nl) { const t = [lastTxt, lightTxt].filter(Boolean).join('\n'); if (nl.textContent !== t) nl.textContent = t; nl.classList.toggle('panic', !!(lk && lk.panic)); }
   renderPanic();
   fitTopBar();
   $('#btnPause').textContent = engine.paused ? 'Resume all' : 'Pause all';
@@ -933,9 +954,9 @@ function controlBlocked(what) {
 }
 // Every cue fired or stopped by the operator goes through these, so the backup can mirror it.
 function fireCue(cue, opts = {}) {
-  const inst = engine.fire(cue);
+  const inst = engine.fire(cue, { now: !!opts.now });
   if (inst) state.lastFired = { id: cue.id, number: String(cue.number || ''), name: String(cue.name || ''), at: Date.now() };
-  if (inst && !opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'fire', cueId: cue.id });
+  if (inst && !opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'fire', cueId: cue.id, now: !!opts.now });
   return inst;
 }
 function stopCueUser(cueId, fade, opts = {}) {
@@ -1029,6 +1050,12 @@ function panic(opts = {}) {
   if (window.SyncTest && SyncTest.on) SyncTest.stop();
   const fade = Number(state.show.settings.panicFade) || 1.5;
   engine.panic(fade);
+  // lighting fades to its defaults with everything else (hazers and other independent fixtures keep going)
+  if (state.show.settings.panicLights !== false) {
+    const hard = engine.panicInfo && engine.panicInfo.hard;
+    lighting.releaseAll(hard ? 0 : fade);
+    lighting.liveLook = { label: 'PANIC – lights faded out', at: Date.now(), panic: true };
+  }
   if (!opts.fromLink && window.LinkCtl) LinkCtl.emit({ type: 'panic', fade });
 }
 function stopAll(opts = {}) {
@@ -1230,7 +1257,7 @@ function cueMenu(id) {
   const fadeS = Number(state.show.settings.panicFade) || 1.5;
   const topCue = top ? c : f.parent;
   const items = [{ header: (f.parent ? (f.parent.number || f.parent.name) + ' › ' : '') + cueLabel(c) }];
-  items.push({ label: 'Fire now', action: () => { if (!controlBlocked('Fire')) { fireCue(c); log(`Fire ${c.number || ''} ${c.name}`, 'in'); } } });
+  items.push({ label: 'Fire now', action: () => { if (!controlBlocked('Fire')) { fireCue(c, { now: true }); log(`Fire ${c.number || ''} ${c.name}`, 'in'); } } });
   if (running) items.push({ label: 'Stop', action: () => { if (!controlBlocked('Stop')) stopCueUser(c.id, 0); } }, { label: `Fade out (${fadeS} s)`, action: () => { if (!controlBlocked('Stop')) stopCueUser(c.id, fadeS); } });
   if (running && c.playlist) items.push({ label: 'Next track', action: () => { if (!controlBlocked('Next track')) nextTrack(c.id); } });
   if (top) items.push({ label: 'Set as standby', action: () => { if (!controlBlocked('Standby')) setPlayhead(state.show.cues.indexOf(c)); } });
@@ -1445,7 +1472,7 @@ function renderInspector() {
     ins.appendChild(field('Cue list', mv));
   }
   const br = el('<div class="btnrow"></div>');
-  const test = el('<button>▶ Fire this cue now</button>'); test.onclick = () => { fireCue(c); log(`Test fire ${c.number || ''} ${c.name}`, 'in'); };
+  const test = el('<button>▶ Fire this cue now</button>'); test.title = 'Starts it straight away, skipping its pre-wait'; test.onclick = () => { fireCue(c, { now: true }); log(`Test fire ${c.number || ''} ${c.name}`, 'in'); };
   const stopB = el('<button>■ Stop it</button>'); stopB.onclick = () => stopCueUser(c.id, 0.5);
   br.append(test, stopB);
   ins.appendChild(br);
@@ -1651,7 +1678,7 @@ function runAction(a, opts = {}) {
     case 'panic': panic(opts); break;
     case 'blackout': lighting.blackout = a.value !== undefined ? !!a.value : !lighting.blackout; log(lighting.blackout ? 'Lights: BLACKOUT' : 'Lights: blackout off', 'err'); mirror({ type: 'action', action: 'blackout', value: lighting.blackout }); break;
     case 'park-release': if (lighting.park.size) { lighting.parkRelease(); log('Released all parked fixtures'); } break;
-    case 'release-lights': lighting.releaseAll(fade); log('Lights released'); mirror({ type: 'action', action: 'release-lights', fade }); break;
+    case 'release-lights': lighting.releaseAll(fade); lighting.liveLook = { label: 'Released to defaults', at: Date.now() }; log('Lights released'); mirror({ type: 'action', action: 'release-lights', fade }); break;
     case 'dmx-toggle': applySettings({ dmxEnabled: !state.settings.dmxEnabled }); break;
   }
 }
@@ -1746,6 +1773,7 @@ async function openSettings() {
   try { devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput'); } catch (e) {}
   const displays = await window.api.listDisplays();
   const dli = await window.api.decklinkInfo();
+  if (dli.available) remapDecklinkIds(dli.devices);
   const s = state.settings;
   const sh = state.show.settings;
   const ips = info.ips.map((i) => `<code>${esc(i.address)}</code> (${esc(i.name)})`).join(', ') || 'no network';
@@ -1760,6 +1788,7 @@ async function openSettings() {
       <div class="field"><label>GO double-press guard (s)</label><input id="setGuard" type="number" step="0.1" value="${sh.goGuard}"></div>
       <div class="field"><label>Panic fade (s)</label><input id="setPanic" type="number" step="0.1" value="${sh.panicFade}"></div>
     </div>
+    <div class="check"><input type="checkbox" id="setPanicLights" ${sh.panicLights !== false ? 'checked' : ''}><label for="setPanicLights">PANIC fades the lighting out too (to defaults; independent fixtures such as hazers keep going)</label></div>
     <div class="check"><input type="checkbox" id="setStandbyFollow" ${sh.standbyFollowsSelection !== false ? 'checked' : ''}><label for="setStandbyFollow">Standby follows selection</label></div>
     <div class="help">On: clicking a cue makes it the standby cue. Off: clicking only selects a cue, so you can look ahead or edit without losing your place; press Return (or right-click › Set as standby) to make the selected cue standby, and [ / ] to move standby.</div>
     <h4>Show files</h4>
@@ -1916,6 +1945,7 @@ async function openSettings() {
     $('#setTitle', root).oninput = (e) => { state.show.title = e.target.value; markDirty(); };
     $('#setGuard', root).oninput = (e) => { sh.goGuard = Number(e.target.value) || 0; markDirty(); };
     $('#setPanic', root).oninput = (e) => { sh.panicFade = Number(e.target.value) || 0; markDirty(); };
+    $('#setPanicLights', root).onchange = (e) => { sh.panicLights = e.target.checked; markDirty(); };
     $('#setStandbyFollow', root).onchange = (e) => setStandbyFollows(e.target.checked);
     $('#setOscHelp', root).onclick = oscHelp;
     $('#setDone', root).onclick = () => { closeModal(); renderAll(); };
@@ -2304,6 +2334,7 @@ window.api.onOscIn(({ address, args, from }) => {
   else if (info.crashedLastTime) log('ShowCue did not close properly last time.', 'err');
   await Safety.offerRecovery(false, { auto: info.rendererRestarts > 0 });
   // open the video output automatically if a second screen was chosen before and is connected
+  if (videoOutputs().some((o) => o.decklink)) { const dli0 = await window.api.decklinkInfo(); if (dli0.available) remapDecklinkIds(dli0.devices); }
   const displays = await window.api.listDisplays();
   for (const [i, o] of videoOutputs().entries()) {
     if (o.enabled !== false && o.displayId && displays.some((d) => String(d.id) === String(o.displayId) && !d.primary)) await openOutput(i + 1);
