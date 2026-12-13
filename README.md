@@ -40,6 +40,7 @@ It runs on macOS and Windows.
 - [Remote control (OSC)](#remote-control-osc)
 - [Feedback to Companion](#feedback-to-companion)
 - [Main and backup machines](#main-and-backup-machines)
+- [Edit station](#edit-station)
 - [Show files: autosave, recovery, backups, bundles and templates](#show-files-autosave-recovery-backups-bundles-and-templates)
 - [Media check and convert](#media-check-and-convert)
 - [Reliability](#reliability)
@@ -495,6 +496,17 @@ Once linked:
 - **Show changes:** if the backup's show differs from the main's, its banner says so. Click **Get the show from the main** on the backup, or the **Backup** pill on the main, to copy the main's show across. The backup loads it once nothing is playing, using its own copies of the media.
 - **If the main fails:** the backup shows a flashing **MAIN LOST** banner. Click **Take over** to make it send OSC and DMX and respond to controls. You can also set it to take over automatically.
 - **Status:** the top bar shows the link state on both machines, and the pre-show check reports it.
+
+## Edit station
+
+A second computer can build cues while the main runs the show (rehearsals, tech weeks). Use a **wired** network – media is copied between them.
+
+- **Main:** Settings › Main / backup › *Accept changes from an edit station* (optionally list the station's IP address).
+- **Station:** tick *This is an edit station* and enter the main's IP address. The station sends no OSC or DMX.
+- **On the station**, click the EDIT STATION pill: *Get show from main* (into the station's own show file), *Copy media from main* (the show's media goes next to it), then edit as usual. *Send changes* copies any new media into the main's show folder (`Media/`), checked by size and checksum, then sends the changes.
+- **On the main**, a *Pull changes (N)* pill appears. It lists every change. Nothing changes until you press *Apply ticked changes*, and one Undo takes them back out.
+  - **Conflicts.** If a field was changed on both machines, the main keeps its own value and shows the station's beside it. Tick it to use the station's value instead.
+  - **Running cues.** A change to a cue that is running (or on standby in show mode) waits and goes in when that cue has finished.
 
 ## Show files: autosave, recovery, backups, bundles and templates
 

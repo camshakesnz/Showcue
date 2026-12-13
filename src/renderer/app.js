@@ -175,7 +175,9 @@ async function loadShow(data, path, opts = {}) {
   renderAll();
   refreshMedia();
   if (window.LinkCtl) LinkCtl.showChanged();
+  if (window.EditStation) EditStation.showChanged();
   if (window.Claude) Claude.showOpened();
+  if (window.EditStation) EditStation.showOpened();
   log(`Opened ${path ? baseName(path) : 'new show'}`);
 }
 
@@ -184,6 +186,7 @@ function markDirty() {
   state.rev++;
   if (!state.dirty) { state.dirty = true; window.api.setDirty(true); }
   if (window.LinkCtl) LinkCtl.showChanged();
+  if (window.EditStation) EditStation.showChanged();
   updateTitle();
   scheduleMediaRefresh();
   scheduleSnapshot();
@@ -209,6 +212,7 @@ function restoreSnapshot(i) {
   if (!listById(state.listId)) state.listId = state.show.lists[0].id;
   state.rev++;
   if (window.LinkCtl) LinkCtl.showChanged();
+  if (window.EditStation) EditStation.showChanged();
   LightingEngine.ensureLighting(state.show);
   lighting.rebuild();
   if (state.selectedId && !findCue(state.selectedId)) state.selectedId = state.show.cues[0] ? state.show.cues[0].id : null;
@@ -729,6 +733,7 @@ function renderPills() {
   pu.classList.toggle('hidden', nu === 0);
   if (window.LinkCtl) LinkCtl.renderPill();
   if (window.Claude) Claude.renderPill();
+  if (window.EditStation) EditStation.render();
 }
 
 // ---------------- active cues panel ----------------
@@ -1830,7 +1835,7 @@ async function openSettings() {
     <div id="setStage" class="setsync"></div>
     <div id="setClaude" class="setsync"></div>
     </div>
-    <div class="set-pane" data-pane="link"><div id="setLink"></div></div>
+    <div class="set-pane" data-pane="link"><div id="setLink"></div><div id="setEdit" class="setsync"></div></div>
     <div class="modal-actions"><button class="primary" id="setDone">Done</button></div>`, (root) => {
     const showPane = (k) => { openSettings.lastTab = k; root.querySelectorAll('.set-tabs [data-set]').forEach((b) => b.classList.toggle('on', b.dataset.set === k)); root.querySelectorAll('.set-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== k)); };
     root.querySelectorAll('.set-tabs [data-set]').forEach((b) => (b.onclick = () => showPane(b.dataset.set)));
@@ -1839,6 +1844,7 @@ async function openSettings() {
     SyncTest.settingsSection($('#setSync', root));
     StageFeed.settingsSection($('#setStage', root));
     LinkCtl.settingsSection($('#setLink', root));
+    if (window.EditStation) EditStation.settingsSection($('#setEdit', root));
     Feedback.settingsSection($('#setFeedback', root));
     $('#setAutosave', root).onchange = (e) => applySettings({ autosaveMinutes: Math.max(0, Number(e.target.value) || 0) });
     const renderDests = () => {
@@ -1960,6 +1966,7 @@ async function applySettings(patch) {
   state.settings = await window.api.setSettings(patch);
   if ('audioFallback' in patch) applyAudioMap();
   if ('audioMap' in patch || 'audioDeviceId' in patch) { applyAudioMap(); window.api.outputCmd({ op: 'sink', sinkId: state.settings.audioDeviceId }); log('Audio outputs updated'); }
+  if ('editStation' in patch || 'editHostEnabled' in patch) { if (window.EditStation) EditStation.render(); }
   if ('backupMode' in patch) log(state.settings.backupMode ? 'Backup mode ON – OSC and DMX will not be sent' : 'Backup mode off – this machine sends OSC and DMX', 'err');
   if (['backupMode', 'linkPeers', 'linkPort'].some((k) => k in patch) && window.LinkCtl) LinkCtl.configure();
   if ('feedback' in patch && window.Feedback) Feedback.refreshAll();

@@ -16,6 +16,7 @@ const { Link } = require('./link');
 const decklink = require('./decklink');
 const { ControlApi } = require('./controlapi');
 const { McpServer, newToken: newClaudeToken } = require('./mcpserver');
+const { EditLink } = require('./editlink');
 const { StageDisplay } = require('./stagedisplay');
 const { execFile } = require('child_process');
 const dmx = new DmxOutput();
@@ -39,7 +40,7 @@ let btnWin = null;
 let isDirty = false;
 let pendingOpenPath = null;
 let appState = { mode: 'edit', running: false, showPath: null };
-let applog = null, recovery = null, templates = null, link = null, control = null, claude = null;
+let applog = null, recovery = null, templates = null, link = null, control = null, claude = null, editLink = null;
 let crashedLastTime = false, rendererRestarts = 0, sleepBlocker = null;
 const lockFile = () => path.join(app.getPath('userData'), 'running.lock');
 const logLine = (s) => { if (applog) applog.write(s); };
@@ -77,7 +78,12 @@ const defaultSettings = {
   stageWindowDisplay: null,
   claudeEnabled: false,
   claudePort: 53020,
-  claudeToken: ''
+  claudeToken: '',
+  editHostEnabled: false,
+  editStation: false,
+  editMainHost: '',
+  editPort: 53030,
+  editAllow: ''
 };
 function loadSettings() {
   try { return { ...defaultSettings, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) }; }
@@ -201,7 +207,7 @@ let dmxPrimed = false;
 function applyDmxSettings() {
   // ask macOS for Local Network permission at launch rather than mid-show
   if (!dmxPrimed && process.platform === 'darwin' && !process.env.SHOWCUE_TEST) { dmxPrimed = true; setTimeout(() => dmx.primePermission(), 1500); }
-  dmx.configure({ enabled: settings.dmxEnabled, blocked: settings.backupMode, iface: settings.dmxIface || '', sourceName: `ShowCue (${os.hostname()})` });
+  dmx.configure({ enabled: settings.dmxEnabled, blocked: settings.backupMode || settings.editStation, iface: settings.dmxIface || '', sourceName: `ShowCue (${os.hostname()})` });
 }
 
 // ---------- windows ----------
@@ -462,6 +468,25 @@ function claudeBridge() {
   return { command: process.execPath, args: [script], env: { ELECTRON_RUN_AS_NODE: '1' } };
 }
 
+// ---------- edit station link ----------
+// Requests from a station that the window answers (the show, hello) go through askWindow.
+const winAsks = new Map();
+let winAskSeq = 0;
+function askWindow(what, data, ms = 15000) {
+  if (!mainWin || mainWin.isDestroyed()) return Promise.resolve({ error: 'window not open' });
+  const id = ++winAskSeq;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { winAsks.delete(id); resolve({ error: 'no answer' }); }, ms);
+    winAsks.set(id, { resolve, timer });
+    mainWin.webContents.send('edit:ask', { id, what, data });
+  });
+}
+function startEditLink() {
+  if (!editLink) return;
+  const role = settings.editStation ? 'station' : settings.editHostEnabled ? 'main' : 'off';
+  editLink.configure({ role, port: Number(settings.editPort) || 53030, mainHost: settings.editMainHost, allow: String(settings.editAllow || '').split(/[\s,;]+/).filter(Boolean), name: os.hostname() });
+}
+
 // ---------- IPC ----------
 const SHOW_FILTERS = [{ name: 'ShowCue Show', extensions: ['showcue', 'json'] }];
 const MEDIA_EXT = ['wav', 'wave', 'mp3', 'm4a', 'aac', 'aif', 'aiff', 'flac', 'ogg', 'mp4', 'm4v', 'mov', 'webm', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
@@ -483,6 +508,7 @@ function registerIpc() {
     saveSettings();
     if (before.oscInPort !== settings.oscInPort || before.oscInEnabled !== settings.oscInEnabled) startOscIn();
     if (before.controlPort !== settings.controlPort || before.controlEnabled !== settings.controlEnabled) control.start(Number(settings.controlPort) || 53001, settings.controlEnabled !== false);
+    if (['editHostEnabled', 'editStation', 'editMainHost', 'editPort', 'editAllow'].some((k) => before[k] !== settings[k])) startEditLink();
     if (before.claudePort !== settings.claudePort || before.claudeEnabled !== settings.claudeEnabled || before.claudeToken !== settings.claudeToken) startClaude();
     if (before.stagePort !== settings.stagePort || before.stageEnabled !== settings.stageEnabled || before.stagePictures !== settings.stagePictures) startStage();
     applyDmxSettings();
@@ -570,6 +596,12 @@ function registerIpc() {
   });
   // Companion module connection
   ipcMain.on('cmod:show', (e, show) => control.setShow(show));
+  ipcMain.on('edit:reply', (e, r) => { const p = winAsks.get(r && r.id); if (p) { winAsks.delete(r.id); clearTimeout(p.timer); p.resolve(r.data || {}); } });
+  ipcMain.handle('edit:status', () => editLink.status());
+  ipcMain.handle('edit:req', (e, msg) => editLink.req(msg, { timeout: 60000 }));
+  ipcMain.handle('edit:putFile', (e, { local, rel }) => editLink.putFile(local, rel));
+  ipcMain.handle('edit:getFile', (e, { rel, dest }) => editLink.getFile(rel, dest));
+  ipcMain.on('edit:notify', (e, obj) => editLink.notify(obj));
   ipcMain.on('claude:result', (e, r) => { const p = claudeCalls.get(r && r.id); if (p) { claudeCalls.delete(r.id); clearTimeout(p.timer); p.resolve(r); } });
   ipcMain.handle('claude:info', () => ({ ...claude.state(), token: settings.claudeToken, port: Number(settings.claudePort) || 53020, bridge: claudeBridge() }));
   ipcMain.handle('claude:newToken', () => { settings.claudeToken = newClaudeToken(); saveSettings(); startClaude(); return settings.claudeToken; });
@@ -622,7 +654,7 @@ function registerIpc() {
   ipcMain.on('clipboard:write', (e, t) => clipboard.writeText(String(t || '')));
 
   ipcMain.handle('osc:send', (e, { host, port, address, args }) => {
-    if (settings.backupMode) return { ok: false, blocked: true };
+    if (settings.backupMode || settings.editStation) return { ok: false, blocked: true };
     return new Promise((resolve) => {
       let buf;
       try { buf = osc.encode(address, typeof args === 'string' ? osc.parseArgs(args) : (args || [])); }
@@ -738,6 +770,12 @@ else {
       log: logLine,
       info: () => ({ version: app.getVersion() })
     });
+    editLink = new EditLink({
+      log: logLine,
+      onEvent: (type, data) => { if (mainWin) mainWin.webContents.send('edit:event', { type, data }); },
+      request: (what, data) => askWindow(what, data),
+      root: () => (appState.showPath ? path.dirname(appState.showPath) : null)
+    });
     stage = new StageDisplay({ log: logLine, grab: async (width) => {
       const out = [];
       for (const [n, w] of outWins) if (w && !w.isDestroyed()) out.push({ n, jpeg: await grabScreen(w, width) });
@@ -757,6 +795,7 @@ else {
     startOscIn();
     control.start(Number(settings.controlPort) || 53001, settings.controlEnabled !== false);
     startClaude();
+    startEditLink();
     startStage();
     if (settings.stageEnabled && settings.stageWindowDisplay) setTimeout(() => openStageWindow(settings.stageWindowDisplay), 1500);
     applyDmxSettings();
@@ -776,6 +815,6 @@ else {
     });
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', () => { if (stage) stage.stop(); if (stageWin && !stageWin.isDestroyed()) stageWin.destroy(); decklink.closeAll(); logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); if (claude) claude.stop(); });
+  app.on('will-quit', () => { if (stage) stage.stop(); if (stageWin && !stageWin.isDestroyed()) stageWin.destroy(); decklink.closeAll(); logLine('---- ShowCue closed'); if (applog) applog.flushSync(); try { fs.unlinkSync(lockFile()); } catch (e) {} if (link) link.close(); if (claude) claude.stop(); if (editLink) editLink.close(); });
   app.on('child-process-gone', (e, d) => logLine(`process gone: ${d.type} ${d.reason}`));
 }
