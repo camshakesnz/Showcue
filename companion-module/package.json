@@ -1,6 +1,6 @@
 {
 	"name": "showcue",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"description": "Bitfocus Companion module for ShowCue – cue player and lighting controller",
 	"main": "src/main.js",
 	"type": "module",

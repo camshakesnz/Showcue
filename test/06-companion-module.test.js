@@ -14,6 +14,7 @@ module.exports = async function (h) {
       { id: 'q2', number: '2', name: 'Second', type: 'audio', file: M + '/song.wav', preWait: 0, continueMode: 'none' },
       { id: 'lg', number: 'LOGO', name: 'Logo', type: 'audio', file: M + '/song2.wav', manualOnly: true, loop: true, preWait: 0, continueMode: 'none' } ] },
     { id: 'hz', name: 'Haze', cues: [{ id: 'h1', number: 'HZ', name: 'Haze', type: 'audio', file: M + '/song2.wav', preWait: 0, continueMode: 'none' }] } ],
+    lighting: { fixtures: [{ id: 'f1', fid: 1, name: 'Par 1', profile: 'gen:drgb', mode: '4 channel', universe: 1, address: 1 }, { id: 'f2', fid: 2, name: 'Par 2', profile: 'gen:drgb', mode: '4 channel', universe: 1, address: 5 }], groups: [{ id: 'gA', name: 'Pars', fixtures: ['f1', 'f2'] }] },
     buttons: { cols: 4, items: [{ label: 'Logo', color: '#1d4ed8', action: 'cue-toggle', cue: 'LOGO' }, { label: 'PANIC', color: '#7f1d1d', action: 'panic' }] } };
   const app = h.launch('module', { show, js: 'new Promise(r=>setTimeout(r,30000))', settings: { controlPort: port }, timeout: 60000 });
   await h.sleep(9000);

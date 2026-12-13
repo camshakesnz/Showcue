@@ -24,6 +24,14 @@ const Feedback = {
     v.list_id = activeList().id;
     v.role = state.settings.backupMode ? 'backup' : 'main';
     v.show_mode = state.mode === 'show' ? '1' : '0';
+    // lighting programming and cue enable state, for two-way Stream Deck buttons
+    const disabled = [];
+    state.show.lists.forEach((l) => walk(l.cues, (c) => { if (c.disabled && c.number) disabled.push(String(c.number)); }));
+    v.disabled = disabled.join('|');
+    const selSet = new Set(lighting.selection);
+    const g = lighting.selection.length ? lighting.L.groups.find((x) => x.fixtures.length === selSet.size && x.fixtures.every((f) => selSet.has(f))) : null;
+    v.sel_group = g ? g.id : '';
+    v.parked_ids = [...lighting.park.keys()].join('|');
     v.standby_list_ids = state.show.lists.map((l) => { const c = l.cues[playheadOf(l)]; return l.id + ':' + (c ? c.id : ''); }).join('|');
     const diff = {};
     for (const [k, val] of Object.entries(v)) if (this.modSent[k] !== val) { diff[k] = val; this.modSent[k] = val; }
@@ -34,13 +42,16 @@ const Feedback = {
     const cues = [];
     state.show.lists.forEach((l) => walk(l.cues, (c, parent) => {
       if (!c.number && parent) return;
-      cues.push({ id: c.id, number: String(c.number || ''), name: String(c.name || ''), type: c.type, list: l.id, top: !parent, manual: !!c.manualOnly, color: c.color || '' });
+      cues.push({ id: c.id, number: String(c.number || ''), name: String(c.name || ''), type: c.type, list: l.id, top: !parent, manual: !!c.manualOnly, color: c.color || '', disabled: !!c.disabled });
     }));
     const show = {
       title: String(state.show.title || ''),
       lists: state.show.lists.map((l, i) => ({ id: l.id, name: l.name, index: i + 1 })),
       cues,
-      buttons: showButtons().items.map((b, i) => ({ index: i + 1, label: b.label || '', color: b.color || '', action: b.action, cue: b.cue || '' }))
+      buttons: showButtons().items.map((b, i) => ({ index: i + 1, label: b.label || '', color: b.color || '', action: b.action, cue: b.cue || '' })),
+      groups: (lighting.L.groups || []).map((g, i) => ({ id: g.id, name: g.name || 'Group', index: i + 1 })),
+      palettes: (lighting.L.palettes || []).map((p) => ({ id: p.id, kind: p.kind, name: p.name || 'Palette', number: p.number ?? '' })),
+      fx: (lighting.L.fx || []).map((x) => ({ id: x.id, name: x.name || 'FX', kind: x.kind }))
     };
     const j = JSON.stringify(show);
     if (j !== this.catalogJson) { this.catalogJson = j; window.api.cmodShow(show); }
@@ -74,6 +85,16 @@ const Feedback = {
     v.mode = state.mode;
     v.show = String(state.show.title || '');
     v.link = window.LinkCtl ? LinkCtl.statusText() : '';
+    v.last_number = state.lastFired ? state.lastFired.number : '';
+    v.last_name = state.lastFired ? state.lastFired.name : '';
+    v.programmer_count = String(lighting.prog.size);
+    v.parked_count = String(lighting.park.size);
+    v.blind = lighting.blind ? '1' : '0';
+    v.gm = String(Math.round(lighting.gm * 100));
+    v.selection_count = String(lighting.selection.length);
+    v.selection = window.LightUI && LightUI.selectionText ? LightUI.selectionText() : '';
+    const ec = window.LightUI && LightUI.editCue;
+    v.editing_cue = ec ? `${ec.number ? ec.number + ' ' : ''}${ec.name || ''}`.trim() : '';
     showButtons().items.forEach((b, i) => { v[`button_${i + 1}`] = buttonActive(b) ? '1' : '0'; });
     state.show.lists.forEach((l, i) => { const c = l.cues[playheadOf(l)]; v[`list_${i + 1}_standby`] = c ? String(c.number || c.name || '') : ''; });
     return v;
