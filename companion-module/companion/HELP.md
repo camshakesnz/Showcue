@@ -15,7 +15,7 @@ The module reads the show's cue lists, cues and button panel automatically. Drop
 - **Transport:** GO (shows the standby cue), standby display, previous/next, pause, stop all, PANIC, show/edit mode toggle, save.
 - **Status:** countdown of the running song or video (turns red for the last 15 s), running cue, last cue fired, standby notes, show/edit mode, connection, main/backup link.
 - **Clear & lighting:** clear audio, video or both, blackout, release lights, DMX on/off.
-- **Lighting programming:** Record (turns orange and says *UPDATE* while you're editing a cue), Update, Clear (yellow with a count while the programmer has values), Park / Unpark (orange while anything is parked), Blind, Locate, Grab from stage, select none / previous / next fixture, Full, Out, and a selection display.
+- **Lighting programming:** Record (turns orange and says *UPDATE* while you're editing a cue), Update, Clear (yellow with a count while the programmer has values), Park / Unpark (orange while anything is parked), Blind, Locate, Grab from stage, select none / previous / next fixture, selection filters (odd, even, left, right, invert, back – plus more in the *Lighting: filter the selection* action), Full, Out, and a selection display.
 - **Lighting groups:** select each group (yellow while it's the selection).
 - **Lighting palettes:** apply each palette to the selected fixtures.
 - **Enable / disable cues:** a toggle for each numbered cue (grey and *OFF* while disabled).

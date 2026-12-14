@@ -577,19 +577,23 @@
         for (const infs of types.values()) {
           infs.sort(byFid);
           const nm = (infs[0].profile && infs[0].profile.model) || 'Fixtures';
+          // one group per fixture type; odd / even / left / right are selection filters now
           add(`All ${nm}`, infs);
-          if (infs.length >= 4) {
-            add(`${nm} odd`, infs.filter((_, i) => i % 2 === 0));
-            add(`${nm} even`, infs.filter((_, i) => i % 2 === 1));
-            const byX = [...infs].sort((a, b) => (a.fix.x ?? 0) - (b.fix.x ?? 0) || byFid(a, b));
-            const half = Math.floor(byX.length / 2);
-            add(`${nm} left`, byX.slice(0, half)); add(`${nm} right`, byX.slice(byX.length - half));
-          }
         }
         const movers = [...this.info.values()].filter((i) => i.params.pan || i.params.tilt).sort(byFid);
         if (movers.length && types.size > 1) add('All movers', movers);
         const colour = [...this.info.values()].filter((i) => i.params.red || i.params.cyan || i.params.colorwheel).sort(byFid);
         if (colour.length && types.size > 1) add('All colour fixtures', colour);
+      }
+      // the odd / even / left / right groups older versions made: removed unless a cue, look or FX uses them
+      if (opts.removeOld) {
+        const used = this.groupsInUse();
+        made.removed = 0; made.kept = [];
+        L.groups = L.groups.filter((g) => {
+          if (!g.auto || !/ (odd|even|left|right)$/.test(g.name)) return true;
+          if (used.has(g.id)) { made.kept.push(g.name); return true; }
+          made.removed++; return false;
+        });
       }
       if (opts.intensity) for (const [n, v] of [['Off', 0], ['25%', 0.25], ['50%', 0.5], ['75%', 0.75], ['Full', 1]]) upsert('intensity', n, { generic: { dimmer: v } });
       if (opts.colours) for (const [n, hex] of opts.colourList) upsert('colour', n, { hex, byFixture: {}, byType: {} });
@@ -609,6 +613,45 @@
       if (opts.fx) for (const d of defaultFx()) if (!L.fx.some((x) => x.name === d.name)) { L.fx.push(d); made.fx++; }
       this.emit('palettes'); this.emit('patch');
       return made;
+    }
+    // group ids that cues, stored looks or FX refer to
+    groupsInUse() {
+      const used = new Set();
+      const scan = (light) => {
+        if (!light) return;
+        for (const g of Object.keys(light.groups || {})) used.add(g);
+        for (const fx of light.fx || []) for (const g of (fx.targets && fx.targets.groups) || []) used.add(g);
+      };
+      const walkCues = (cues) => (cues || []).forEach((c) => { scan(c.light); if (c.children) walkCues(c.children); });
+      const show = this.host.getShow();
+      for (const l of show.lists || []) walkCues(l.cues);
+      for (const e of show.library || []) if (e && e.cue) walkCues([e.cue]);
+      for (const lk of this.L.looks || []) scan(lk.light);
+      return used;
+    }
+    // Selection filters: narrow a set of fixtures by fixture number (odd, even, every third…) or by where
+    // they sit on the stage plot (left, right, upstage, downstage). Works on whatever is selected.
+    filterFixtures(ids, kind) {
+      const fx = ids.map((id) => this.L.fixtures.find((f) => f.id === id)).filter(Boolean);
+      const byNum = [...fx].sort((a, b) => (Number(a.fid) || 0) - (Number(b.fid) || 0));
+      const by = (k) => [...fx].sort((a, b) => (a[k] ?? 0) - (b[k] ?? 0) || (Number(a.fid) || 0) - (Number(b.fid) || 0));
+      const half = Math.floor(fx.length / 2);
+      let out;
+      switch (kind) {
+        case 'odd': out = byNum.filter((_, i) => i % 2 === 0); break;
+        case 'even': out = byNum.filter((_, i) => i % 2 === 1); break;
+        case 'third': out = byNum.filter((_, i) => i % 3 === 0); break;
+        case 'first': out = byNum.slice(0, Math.ceil(fx.length / 2)); break;
+        case 'second': out = byNum.slice(Math.ceil(fx.length / 2)); break;
+        case 'left': out = by('x').slice(0, half); break;
+        case 'right': out = by('x').slice(fx.length - half); break;
+        case 'upstage': out = by('y').slice(0, half); break;
+        case 'downstage': out = by('y').slice(fx.length - half); break;
+        case 'outside': { const s = by('x'); const q = Math.max(1, Math.floor(s.length / 4)); out = s.length < 3 ? s : [...s.slice(0, q), ...s.slice(s.length - q)]; break; }
+        case 'inside': { const s = by('x'); const q = Math.max(1, Math.floor(s.length / 4)); out = s.length < 3 ? [] : s.slice(q, s.length - q); break; }
+        default: return ids.slice();
+      }
+      return out.map((f) => f.id);
     }
     paletteSwatch(pal) {
       if (pal.kind === 'colour') return pal.hex || '#888888';

@@ -612,3 +612,8 @@ button.park.on { background: #92400e; border-color: #f59e0b; color: #fff; font-w
 /* disabled fixtures (Patch › Off) */
 tr.fix-off td { opacity: .55; }
 .offtag { background: #7f1d1d; color: #fff; font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 3px; }
+.selbar { flex-wrap: wrap; }
+.selfilters { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-left: 6px; padding-left: 8px; border-left: 1px solid var(--line); }
+.selfilters .self-h { color: var(--dim); font-size: 11px; margin-right: 2px; }
+.selfilters button { padding: 3px 7px; font-size: 11px; }
+.selbar .selinfo { flex-shrink: 0; }

@@ -1987,6 +1987,7 @@ function oscHelp() {
     <tr><td><code>/light/record</code> [fade] · <code>/light/record/new</code> · <code>/light/update</code></td><td>Record the programmer (into the cue being edited, else a new cue); always a new cue; merge into the edited or selected light cue</td></tr>
     <tr><td><code>/light/clear</code> · <code>/light/clear/all</code></td><td>Clear like a console (selection, then programmer); clear everything</td></tr>
     <tr><td><code>/light/select/group/Front</code> · <code>/light/select/fixture</code> "1-4,7" · <code>/light/select/all</code> · <code>/light/select/none</code> · <code>/light/select/next</code></td><td>Select fixtures (add "add" as a second argument to add to the selection)</td></tr>
+    <tr><td><code>/light/select/filter/odd</code> · even · third · left · right · upstage · downstage · outside · inside · first · second · invert · back</td><td>Filter whatever is selected</td></tr>
     <tr><td><code>/light/intensity</code> 75 · <code>/light/palette/colour/Red</code> · <code>/light/fx/Circle</code> · <code>/light/fx/stop</code></td><td>Set the selection's level, apply a palette (by name or number), start or stop an FX</td></tr>
     <tr><td><code>/light/park</code> [level %] · <code>/light/unpark</code> · <code>/light/park/release</code></td><td>Park the selection; unpark it (all if none selected); release every parked fixture</td></tr>
     <tr><td><code>/light/blind</code> (toggle) · <code>/light/blind/on</code> · <code>/light/locate</code> · <code>/light/grab</code> · <code>/light/gm</code> 80</td><td>Blind; locate; grab from stage; grand master %</td></tr>
@@ -2207,6 +2208,7 @@ function remoteLight(cmd, args) {
       else if (parts[1] === 'all') lighting.select(L.fixtures.map((f) => f.id));
       else if (parts[1] === 'group') { const g = findLightThing(L.groups.map((x, i) => ({ ...x, index: i + 1 })), parts[2] ?? args[0], 'index'); if (g) lighting.select(g.fixtures, args[1] === 'add' ? 'add' : 'set'); else log(`No group ${parts[2] ?? args[0]}`, 'err'); }
       else if (parts[1] === 'fixture' || parts[1] === 'fixtures') { const ids = fixturesByNumbers(parts[2] ?? args[0]); if (ids.length) lighting.select(ids, args[1] === 'add' ? 'add' : 'set'); else log(`No fixtures ${parts[2] ?? args[0]}`, 'err'); }
+      else if (parts[1] === 'filter') { const k = String(parts[2] ?? args[0] ?? '').toLowerCase(); if (!LightUI.selFilter(k)) log(`Selection filter ${k}: nothing changed`, 'err'); }
       else if (parts[1] === 'next' || parts[1] === 'previous') { if (window.LightUI && LightUI.stepSel) LightUI.stepSel(parts[1] === 'next' ? 1 : -1); }
       break;
     }
