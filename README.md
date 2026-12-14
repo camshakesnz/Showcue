@@ -314,7 +314,8 @@ Recording stores values by **group** wherever a whole group has the same values,
 
 Once fixtures are patched, **Auto-create groups & palettes…** (on the Patch or Palettes tab) builds a starting kit:
 
-- **Groups:** all of each fixture type; odd/even and left/right halves for types with 4 or more fixtures (left and right come from the stage plot); all movers.
+- **Groups:** one for each fixture type, plus all movers. (Older versions also made odd/even/left/right groups; Auto setup offers to remove the ones no cue uses.)
+- **Selection filters** (under the plot, on the Programmer tab) narrow whatever is selected: **Odd**, **Even** and **1 in 3** by fixture number; **Left**, **Right**, **Up**, **Down**, **Outside** and **Inside** from the stage plot; **1st / 2nd half** by number; **Invert** swaps to the other fixtures of the same type (or of the group you picked); **↩** goes back. Filters stack (Odd then Left = the odd ones on the left), and ◀ ▶ step through the filtered set. Keys: O odd, E even, I invert, Shift+arrows left/right/up/down, Backspace back. Companion: *Lighting: filter the selection*; OSC `/light/select/filter/odd` etc.
 - **Intensity:** Off, 25%, 50%, 75% and Full.
 - **Colour:** 16 common colours, from Red to Cool White, each converted for every fixture type. Colour-wheel fixtures get the nearest slot on the wheel.
 - **Beam:** Narrow, Mid and Wide, set the right way round for each fixture's zoom direction. Also Open, which takes out the gobo, prism and frost.

@@ -373,9 +373,9 @@
   function renderGroupBar() {
     const bar = $('#grpBar'); if (!bar) return;
     bar.innerHTML = '';
-    bar.appendChild(btn('All', (e) => { ui.lastGroup = null; lighting.select(L().fixtures.map((f) => f.id), e.shiftKey ? 'add' : 'set'); }));
+    bar.appendChild(btn('All', (e) => { ui.lastGroup = null; ui.filterStack = []; ui.stepBase = null; lighting.select(L().fixtures.map((f) => f.id), e.shiftKey ? 'add' : 'set'); }));
     for (const gr of L().groups) {
-      const b = btn(gr.name, (e) => { ui.lastGroup = gr.id; ui.stepIdx = -1; lighting.select([...gr.fixtures], e.shiftKey || e.metaKey ? 'add' : 'set'); });
+      const b = btn(gr.name, (e) => { ui.lastGroup = gr.id; ui.stepIdx = -1; ui.filterStack = []; ui.stepBase = null; lighting.select([...gr.fixtures], e.shiftKey || e.metaKey ? 'add' : 'set'); });
       b.title = `${gr.fixtures.length} fixtures · shift-click to add`;
       if (gr.fixtures.length && gr.fixtures.every((f) => lighting.selection.includes(f)) && gr.fixtures.length === lighting.selection.length) b.classList.add('on');
       bar.appendChild(b);
@@ -383,6 +383,7 @@
     if (!L().groups.length) bar.appendChild(el('<span class="help">Make groups on the Patch tab.</span>'));
   }
   function renderSelBar() {
+    renderFilterBar();
     const ec = editCue();
     for (const b of [$('#progUpdate'), $('#palUpdate')]) if (b) { b.classList.toggle('hidden', !ec); if (ec) { b.textContent = `Update ${ec.number || ''} “${ec.name}”`.replace('  ', ' '); } }
     const s = $('#selInfo'); if (s) s.textContent = selectionText() + (lighting.prog.size ? ` · programmer: ${lighting.prog.size} fixture${lighting.prog.size === 1 ? '' : 's'}` : '');
@@ -393,8 +394,52 @@
     const ar = $('#plotArrange'); if (ar) ar.classList.toggle('on', ui.arrange);
     const lb = $('#plotLabels'); if (lb) lb.classList.toggle('on', ui.labels);
   }
+  // ---------- selection filters (odd, even, left, right…) on whatever is selected ----------
+  const FILTERS = [['odd', 'Odd'], ['even', 'Even'], ['third', '1 in 3'], ['left', 'Left'], ['right', 'Right'], ['upstage', 'Up'], ['downstage', 'Down'], ['outside', 'Outside'], ['inside', 'Inside'], ['first', '1st half'], ['second', '2nd half']];
+  const FILTER_LABEL = Object.fromEntries(FILTERS);
+  function selFilter(kind) {
+    if (kind === 'back') {
+      if (!ui.filterStack || !ui.filterStack.length) return false;
+      const prev = ui.filterStack.pop();
+      ui.stepBase = ui.filterStack.length ? prev : null; ui.stepIdx = -1;
+      lighting.select(prev);
+      return true;
+    }
+    if (kind === 'invert') {
+      // the other fixtures of the same kinds (or of the last group picked)
+      const sel = lighting.selection;
+      const pool = ui.filterStack && ui.filterStack.length ? ui.filterStack[0] : ui.lastGroup ? (lighting.group(ui.lastGroup) || {}).fixtures || [] : (() => { const types = new Set(sel.map((id) => { const f = L().fixtures.find((x) => x.id === id); return f && f.profile + '|' + f.mode; })); return L().fixtures.filter((f) => !sel.length || types.has(f.profile + '|' + f.mode)).map((f) => f.id); })();
+      const out = pool.filter((id) => !sel.includes(id));
+      if (!out.length) { toast('Nothing to swap to'); return false; }
+      ui.filterStack = ui.filterStack || []; ui.filterStack.push(sel.slice());
+      ui.stepBase = out; ui.stepIdx = -1;
+      lighting.select(out);
+      return true;
+    }
+    if (!FILTER_LABEL[kind]) return false;
+    const sel = lighting.selection.slice();
+    if (sel.length < 2) { toast('Select two or more fixtures first'); return false; }
+    const out = lighting.filterFixtures(sel, kind);
+    if (!out.length) { toast(`No fixtures left after “${FILTER_LABEL[kind]}”`); return false; }
+    ui.filterStack = ui.filterStack || []; ui.filterStack.push(sel);
+    if (ui.filterStack.length > 20) ui.filterStack.shift();
+    ui.stepBase = out; ui.stepIdx = -1;
+    lighting.select(out);
+    return true;
+  }
+  function renderFilterBar() {
+    const bar = $('#selFilters'); if (!bar) return;
+    const n = lighting.selection.length, back = !!(ui.filterStack && ui.filterStack.length);
+    if (bar._key === n + '|' + back) return;
+    bar._key = n + '|' + back;
+    bar.innerHTML = '';
+    bar.appendChild(el('<span class="self-h">Filter</span>'));
+    for (const [k, label] of FILTERS) { const b = btn(label, () => selFilter(k)); b.dataset.filter = k; b.disabled = n < 2; bar.appendChild(b); }
+    const inv = btn('Invert', () => selFilter('invert')); inv.dataset.filter = 'invert'; inv.title = 'Select the other fixtures of the same type (or of the group you picked)'; bar.appendChild(inv);
+    const bk = btn('↩', () => selFilter('back')); bk.dataset.filter = 'back'; bk.title = 'Back to the selection before the last filter'; bk.disabled = !back; bar.appendChild(bk);
+  }
   function stepSel(dir) {
-    const base = ui.lastGroup ? (lighting.group(ui.lastGroup) || {}).fixtures || [] : L().fixtures.map((f) => f.id);
+    const base = ui.stepBase && ui.stepBase.length ? ui.stepBase : ui.lastGroup ? (lighting.group(ui.lastGroup) || {}).fixtures || [] : L().fixtures.map((f) => f.id);
     if (!base.length) return;
     ui.stepIdx = ui.stepIdx < 0 ? (dir > 0 ? 0 : base.length - 1) : (ui.stepIdx + dir + base.length) % base.length;
     lighting.select([base[ui.stepIdx]]);
@@ -805,8 +850,8 @@
       t.onclick = (e) => { onSel(); lighting.select(ids, e.shiftKey || e.metaKey || e.ctrlKey ? 'add' : 'set'); };
       tiles.appendChild(t);
     };
-    tile('All', `${L().fixtures.length}`, L().fixtures.map((f) => f.id), () => { ui.lastGroup = null; });
-    for (const gr of L().groups) tile(gr.name, `${gr.fixtures.length}`, [...gr.fixtures], () => { ui.lastGroup = gr.id; ui.stepIdx = -1; });
+    tile('All', `${L().fixtures.length}`, L().fixtures.map((f) => f.id), () => { ui.lastGroup = null; ui.filterStack = []; ui.stepBase = null; });
+    for (const gr of L().groups) tile(gr.name, `${gr.fixtures.length}`, [...gr.fixtures], () => { ui.lastGroup = gr.id; ui.stepIdx = -1; ui.filterStack = []; ui.stepBase = null; });
     const none = btn('Deselect', () => lighting.select([])); none.className = 'tile add'; tiles.appendChild(none);
     root.appendChild(tiles);
     if (!L().groups.length) root.appendChild(el('<div class="help">Make groups on the Patch tab (or Auto-create).</div>'));
@@ -1517,7 +1562,8 @@
     if (!L().fixtures.length) { alert('Patch your fixtures first, then auto-create.'); return; }
     openModal(`<h2>Auto-create groups &amp; palettes</h2>
       <div class="help">Builds starter groups and palettes from the fixtures you’ve patched. Colour, intensity and beam palettes work on any fixture type, including ones you patch later. Run it again after re-patching – it updates its own palettes and won’t duplicate groups. Anything you’ve recorded yourself is left alone.</div>
-      <div class="check"><input type="checkbox" id="asG" checked><label for="asG"><b>Groups</b> – all of each fixture type, plus odd / even and left / right halves (from the stage plot) when there are 4 or more, and all movers</label></div>
+      <div class="check"><input type="checkbox" id="asG" checked><label for="asG"><b>Groups</b> – one for each fixture type, plus all movers. (Odd / even / left / right are selection filters under the plot, so they work on any selection.)</label></div>
+      ${L().groups.some((g) => g.auto && / (odd|even|left|right)$/.test(g.name)) ? '<div class="check"><input type="checkbox" id="asOld" checked><label for="asOld">Remove the old auto-made odd / even / left / right groups (any a cue uses are kept)</label></div>' : ''}
       <div class="check"><input type="checkbox" id="asI" checked><label for="asI"><b>Intensity</b> – Off, 25%, 50%, 75%, Full</label></div>
       <div class="check"><input type="checkbox" id="asC" checked><label for="asC"><b>Colours</b> – converted for RGB, CMY and colour-wheel fixtures (nearest wheel colour)</label></div>
       <div class="swatches big" id="asCols">${AUTO_COLOURS.map(([n, h], i) => `<label class="swpick" title="${n}"><input type="checkbox" data-i="${i}" checked><span class="swatch" style="background:${h}"></span><span>${n}</span></label>`).join('')}</div>
@@ -1528,9 +1574,10 @@
       $('#asCancel', root).onclick = closeModal;
       $('#asGo', root).onclick = () => {
         const colourList = [...root.querySelectorAll('#asCols input')].filter((i) => i.checked).map((i) => AUTO_COLOURS[Number(i.dataset.i)]);
-        const made = lighting.autoSetup({ groups: $('#asG', root).checked, intensity: $('#asI', root).checked, colours: $('#asC', root).checked, colourList, beam: $('#asB', root).checked, position: $('#asP', root).checked, fx: $('#asF', root).checked });
+        const made = lighting.autoSetup({ removeOld: !!($('#asOld', root) && $('#asOld', root).checked), groups: $('#asG', root).checked, intensity: $('#asI', root).checked, colours: $('#asC', root).checked, colourList, beam: $('#asB', root).checked, position: $('#asP', root).checked, fx: $('#asF', root).checked });
         markDirty(); closeModal();
         log(`Auto-created ${made.groups} group(s), ${made.palettes} new palette(s), ${made.fx} FX (existing auto palettes updated)`);
+        if (made.removed !== undefined) log(`Removed ${made.removed} old odd/even/left/right group(s)${made.kept.length ? ` – kept ${made.kept.join(', ')} because cues use ${made.kept.length === 1 ? 'it' : 'them'}` : ''}`);
         if (ui.tab === 'patch') renderPatch(); else setTab('palettes');
       };
     });
@@ -1714,6 +1761,17 @@
     if (k === 'l' && !e.metaKey && !e.ctrlKey) { lighting.locate(); return true; }
     if (k === 'r' && !e.metaKey && !e.ctrlKey) { recordCueDialog(); return true; }
     if (k === ']' ) { stepSel(1); return true; }
+    // selection filters: O odd, E even, Shift+← / → left / right half, Shift+↑ / ↓ upstage / downstage, I invert, Backspace back
+    if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (k === 'o') { selFilter('odd'); return true; }
+      if (k === 'e') { selFilter('even'); return true; }
+      if (k === 'i') { selFilter('invert'); return true; }
+      if (e.shiftKey && e.key === 'ArrowLeft') { selFilter('left'); return true; }
+      if (e.shiftKey && e.key === 'ArrowRight') { selFilter('right'); return true; }
+      if (e.shiftKey && e.key === 'ArrowUp') { selFilter('upstage'); return true; }
+      if (e.shiftKey && e.key === 'ArrowDown') { selFilter('downstage'); return true; }
+      if (e.key === 'Backspace' && ui.filterStack && ui.filterStack.length) { selFilter('back'); return true; }
+    }
     if (k === '[') { stepSel(-1); return true; }
     return false;
   }
@@ -1846,5 +1904,5 @@
     });
   }
 
-  window.LightUI = { init, cueInspector, previewCue, endPreview, get preview() { return ui.preview; }, quickRecord, quickUpdate, clearPress, selectionText, stepSel, parkDialog, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
+  window.LightUI = { init, selFilter, FILTERS, cueInspector, previewCue, endPreview, get preview() { return ui.preview; }, quickRecord, quickUpdate, clearPress, selectionText, stepSel, parkDialog, setTab, settingsSection, inspectLight, lightSummary, handleKey, renderPatch, renderProgrammer, renderPalettes, loadCueForEdit, updateEditCue, grabStage, get editCue() { return editCue(); }, get tab() { return ui.tab; } };
 })();
